@@ -70,7 +70,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               alt=""
               className="w-[24px] h-[24px] rounded-full shadow-2xs shrink-0"
             />
-            <span>GMAO</span>
+            <span>Nexus GMAO</span>
           </a>
 
           {/* Right: Isolated Top Controls (Bell · Stats · FR/AR · Theme) */}

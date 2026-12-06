@@ -1432,7 +1432,7 @@ export default function App() {
           </div>
 
           <footer className="mt-5 pt-2.5 border-t border-slate-900/[0.06] text-center text-[10px] font-mono text-slate-500">
-            GMAO Field Ledger · ISO 14224 · IEC 81346 · EN 13306 · eCl@ss
+            Nexus GMAO · ISO 14224 · IEC 81346 · EN 13306 · eCl@ss
           </footer>
         </main>
 

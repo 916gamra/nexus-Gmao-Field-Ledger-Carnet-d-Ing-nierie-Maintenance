@@ -206,7 +206,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             />
             <img
               src="/pwa-192x192.png"
-              alt="Icône GMAO Field Ledger"
+              alt="Icône Nexus GMAO"
               width={96}
               height={96}
               className={`relative w-[96px] h-[96px] rounded-[28px] ${
@@ -224,14 +224,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 isDark ? 'text-[#F4F4F5]' : 'text-[#0F172A]'
               }`}
             >
-              GMAO Field Ledger
+              Nexus GMAO
             </h2>
             <p
               className={`font-mono text-[11px] font-bold tracking-[0.16em] uppercase ${
                 isDark ? 'text-[#93C5FD]' : 'text-[#0369A1]'
               }`}
             >
-              Ingénierie &amp; Maintenance
+              NEXUS · Ingénierie &amp; Maintenance
             </p>
           </div>
 
