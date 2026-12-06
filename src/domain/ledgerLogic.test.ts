@@ -129,6 +129,7 @@ import {
   buildPlantZone,
   computeWorkHoursSummary,
   countMachinesInZone,
+  DEFAULT_LOCAL_SYNC_CONFIG,
   DEFAULT_TECHNICIAN_PROFILE,
   filterTechKnowledgeNotes,
   formatTechnicianSignature,
@@ -140,7 +141,9 @@ import {
 import {
   buildPeerSyncPacket,
   isPrivateLanHost,
+  normalizeSyncChannelCode,
   parseAndValidatePeerSyncPacket,
+  validatePeerSyncPacketObject,
 } from './peerSyncProtocol';
 
 test('formatDateFR formats ISO dates to DD/MM/YYYY accurately', () => {
@@ -2089,4 +2092,30 @@ test('profileAndZonesLogic & peerSyncProtocol validate PlantZones, work hours & 
     assert.equal(parsed.packet.urgency, 'CRITICAL');
     assert.equal(parsed.packet.machines?.length, 1);
   }
+
+  // Zero fake peer colleagues in default sync config
+  assert.equal(DEFAULT_LOCAL_SYNC_CONFIG.trustedPeers.length, 0);
+  assert.equal(DEFAULT_LOCAL_SYNC_CONFIG.syncChannelCode, 'CIOB-ATELIER-01');
+  assert.equal(DEFAULT_LOCAL_SYNC_CONFIG.autoMergeIncomingPackets, true);
+
+  // Sync channel normalization & packet object validation
+  assert.equal(normalizeSyncChannelCode('  atelier zone b! '), 'ATELIER-ZONE-B');
+  assert.equal(normalizeSyncChannelCode('ab'), 'CIOB-ATELIER-01');
+  assert.equal(validatePeerSyncPacketObject(packet).valid, true);
+  assert.equal(validatePeerSyncPacketObject({ schema: 'EVIL' }).valid, false);
+
+  // Invalid motor / transmission calculator inputs yield explicit error messages
+  const invalidMotor = solveThreePhaseMotor({
+    mode: 'KW_TO_A',
+    voltageV: 0,
+    powerKw: 11,
+    efficiencyPercent: 90,
+  });
+  assert.equal(invalidMotor.ok, false);
+  const invalidTrans = solveTransmission({
+    driverRpm: 0,
+    driverDiameterMm: 100,
+    drivenDiameterMm: 200,
+  });
+  assert.equal(invalidTrans.ok, false);
 });

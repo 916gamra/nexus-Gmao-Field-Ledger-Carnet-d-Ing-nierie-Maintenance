@@ -36,7 +36,12 @@ export interface DeviceHardwareTelemetry {
   canShare: boolean;
   notificationPermission: 'granted' | 'denied' | 'default' | 'unsupported';
   cameraApiAvailable: boolean;
+  detectedCameraCount: number;
+  serviceWorkerState: 'active' | 'installing' | 'waiting' | 'unregistered' | 'unsupported';
+  pwaCacheCount: number;
+  wakeLockSupported: boolean;
   screenResolution: string;
+  devicePixelRatio: number;
 }
 
 interface BatteryManagerLike {
@@ -132,7 +137,12 @@ export async function collectDeviceTelemetry(): Promise<DeviceHardwareTelemetry>
       canShare: false,
       notificationPermission: 'unsupported',
       cameraApiAvailable: false,
+      detectedCameraCount: 0,
+      serviceWorkerState: 'unsupported',
+      pwaCacheCount: 0,
+      wakeLockSupported: false,
       screenResolution: '375×812',
+      devicePixelRatio: 1,
     };
   }
 
@@ -172,6 +182,40 @@ export async function collectDeviceTelemetry(): Promise<DeviceHardwareTelemetry>
     // Graceful fallback
   }
 
+  let detectedCameraCount = 0;
+  try {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      detectedCameraCount = devices.filter((d) => d.kind === 'videoinput').length;
+    }
+  } catch {
+    detectedCameraCount = 0;
+  }
+
+  let serviceWorkerState: DeviceHardwareTelemetry['serviceWorkerState'] = 'unsupported';
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) serviceWorkerState = 'unregistered';
+      else if (reg.active) serviceWorkerState = 'active';
+      else if (reg.waiting) serviceWorkerState = 'waiting';
+      else if (reg.installing) serviceWorkerState = 'installing';
+      else serviceWorkerState = 'unregistered';
+    }
+  } catch {
+    serviceWorkerState = 'unsupported';
+  }
+
+  let pwaCacheCount = 0;
+  try {
+    if ('caches' in window && typeof caches.keys === 'function') {
+      const keys = await caches.keys();
+      pwaCacheCount = keys.length;
+    }
+  } catch {
+    pwaCacheCount = 0;
+  }
+
   const notifPerm: DeviceHardwareTelemetry['notificationPermission'] =
     typeof Notification === 'undefined'
       ? 'unsupported'
@@ -206,7 +250,12 @@ export async function collectDeviceTelemetry(): Promise<DeviceHardwareTelemetry>
     canShare: shareTextOk,
     notificationPermission: notifPerm,
     cameraApiAvailable: Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+    detectedCameraCount,
+    serviceWorkerState,
+    pwaCacheCount,
+    wakeLockSupported: Boolean(nav.wakeLock && typeof nav.wakeLock.request === 'function'),
     screenResolution: `${window.screen?.width || window.innerWidth}×${window.screen?.height || window.innerHeight}`,
+    devicePixelRatio: Math.round((window.devicePixelRatio || 1) * 10) / 10,
   };
 }
 

@@ -164,6 +164,24 @@ export function parseAndValidatePeerSyncPacket(rawJson: string): ParsePeerPacket
   };
 }
 
+export function normalizeSyncChannelCode(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return 'CIOB-ATELIER-01';
+  const normalized = raw
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+  return normalized.length >= 3 ? normalized : 'CIOB-ATELIER-01';
+}
+
+export function validatePeerSyncPacketObject(obj: unknown): ParsePeerPacketResult {
+  if (!obj || typeof obj !== 'object') {
+    return { valid: false, ok: false, error: 'Structure de paquet pair invalide.' };
+  }
+  return parseAndValidatePeerSyncPacket(JSON.stringify(obj));
+}
+
 /**
  * Validates that a Local LAN Host IP is strictly private/RFC1918 or loopback (never public internet).
  */

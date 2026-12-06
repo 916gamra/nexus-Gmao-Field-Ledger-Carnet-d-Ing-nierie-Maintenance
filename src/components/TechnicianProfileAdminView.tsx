@@ -1,17 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   BatteryCharging,
   Bell,
   Camera,
   CheckCircle2,
   Clock,
+  Copy,
   Cpu,
+  Download,
   HardDrive,
-  Network,
+  Inbox,
+  Link2,
+  Lock,
+  MonitorSmartphone,
   Plus,
   Radio,
   RefreshCw,
   Save,
+  Send,
   Share2,
   ShieldCheck,
   Smartphone,
@@ -19,6 +26,7 @@ import {
   Upload,
   UserCheck,
   Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   EngineeringRecord,
@@ -27,6 +35,7 @@ import {
   PeerPacketKind,
   PeerSyncPacket,
   PlantZone,
+  ReceivedPeerInboxItem,
   ShiftType,
   SparePartCatalogueItem,
   TechKnowledgeNote,
@@ -39,7 +48,7 @@ import {
 } from '../domain/profileAndZonesLogic';
 import {
   buildPeerSyncPacket,
-  isPrivateLanHost,
+  normalizeSyncChannelCode,
   parseAndValidatePeerSyncPacket,
   serializePeerSyncPacket,
 } from '../domain/peerSyncProtocol';
@@ -49,7 +58,11 @@ import {
   probeAndRequestCameraPermission,
   shareFilesOrTextNative,
 } from '../platform/nativeBridge';
-import { requestGmaoNotificationPermission as requestNativeNotificationPermission } from '../utils/nativeNotifications';
+import { PeerSyncSnapshot } from '../platform/peerNetworkClient';
+import {
+  dispatchSystemNotification,
+  requestGmaoNotificationPermission as requestNativeNotificationPermission,
+} from '../utils/nativeNotifications';
 import { OneUISelect, SelectOption } from './OneUISelect';
 
 interface TechnicianProfileAdminViewProps {
@@ -61,11 +74,26 @@ interface TechnicianProfileAdminViewProps {
   spareParts: SparePartCatalogueItem[];
   techNotes: TechKnowledgeNote[];
   localSyncConfig: LocalPeerSyncConfig;
+  peerSyncSnapshot: PeerSyncSnapshot;
+  peerInbox: ReceivedPeerInboxItem[];
   onSaveProfile: (next: TechnicianProfile) => Promise<void>;
   onAddWorkShiftLog: (draft: Omit<WorkShiftLog, 'id' | 'createdAt'>) => Promise<WorkShiftLog>;
   onDeleteWorkShiftLog: (id: string) => Promise<void>;
   onSaveLocalSyncConfig: (next: LocalPeerSyncConfig) => Promise<void>;
   onImportPeerPacket: (packet: PeerSyncPacket) => Promise<void>;
+  onBroadcastPeerPacket: (
+    packet: PeerSyncPacket,
+    targetDeviceId?: string
+  ) => Promise<{
+    sentLive: boolean;
+    queuedOffline: boolean;
+    deliveredCount: number;
+    method: 'websocket' | 'http' | 'queued';
+    error?: string;
+  }>;
+  onPingAndPullChannel: () => Promise<{ ok: boolean; latencyMs: number | null; error?: string }>;
+  onMergeInboxPacket: (packetId: string) => Promise<void>;
+  onClearInbox: () => void;
   onRequestPersistentStorage: () => Promise<void>;
   onNotify?: (msg: string) => void;
 }
@@ -92,29 +120,19 @@ const SHIFT_OPTIONS: SelectOption<ShiftType>[] = [
   { value: 'ASTREINTE', badge: 'AST', label: 'Astreinte / Week-end' },
 ];
 
-const SYNC_MODE_OPTIONS: SelectOption<LocalPeerSyncConfig['mode']>[] = [
-  {
-    value: 'OFFLINE_ONLY',
-    badge: 'Direct',
-    label: 'Autonome + Partage Fichier Direct (Quick Share / Wi-Fi)',
-  },
-  {
-    value: 'LAN_WIFI_HTTP',
-    badge: 'Wi-Fi',
-    label: 'Pair-à-Pair Wi-Fi Atelier (HTTP Local RFC1918)',
-  },
-  {
-    value: 'LAN_FTP_LOCAL',
-    badge: 'FTP/NAS',
-    label: 'Serveur NAS / FTP Local Atelier (Intranet Usine)',
-  },
-];
-
 const CARD_SURFACE_CLASS =
-  'bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]';
+  'w-full min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]';
 
 const FIELD_INPUT_CLASS =
-  'mt-1 w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15';
+  'mt-1 w-full min-w-0 max-w-full box-border min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15';
+
+function escapeCsvCell(value: string | number): string {
+  const str = String(value ?? '');
+  if (/[;"\n\r,]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
 
 export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProps> = ({
   profile,
@@ -125,21 +143,28 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
   spareParts,
   techNotes,
   localSyncConfig,
+  peerSyncSnapshot,
+  peerInbox,
   onSaveProfile,
   onAddWorkShiftLog,
   onDeleteWorkShiftLog,
   onSaveLocalSyncConfig,
   onImportPeerPacket,
+  onBroadcastPeerPacket,
+  onPingAndPullChannel,
+  onMergeInboxPacket,
+  onClearInbox,
   onRequestPersistentStorage,
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<ProfileSubTab>('identity');
 
   // -------------------------------------------------------------------------
-  // Tab 1: Technician Profile Form + Work Hours & Overtime
+  // Tab 1: Technician Profile Form + Work Hours & CSV Export
   // -------------------------------------------------------------------------
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [employeeId, setEmployeeId] = useState(profile?.employeeId || '');
+  const [deviceAlias, setDeviceAlias] = useState(profile?.deviceAlias || '');
   const [role, setRole] = useState(profile?.role || '');
   const [department, setDepartment] = useState(profile?.department || '');
   const [companyName, setCompanyName] = useState(profile?.companyName || '');
@@ -153,6 +178,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
   useEffect(() => {
     setFullName(profile?.fullName || '');
     setEmployeeId(profile?.employeeId || '');
+    setDeviceAlias(profile?.deviceAlias || '');
     setRole(profile?.role || '');
     setDepartment(profile?.department || '');
     setCompanyName(profile?.companyName || '');
@@ -192,7 +218,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
   const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [shiftType, setShiftType] = useState<ShiftType>('MATIN_A');
   const [regularHours, setRegularHours] = useState<string>('8');
-  const [overtimeHours, setOvertimeHours] = useState<string>('2');
+  const [overtimeHours, setOvertimeHours] = useState<string>('0');
   const [shiftZone, setShiftZone] = useState(profile?.assignedZoneCode || 'Z-HYD-02');
   const [shiftNote, setShiftNote] = useState('');
 
@@ -214,6 +240,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
       ...profile,
       fullName: fullName.trim(),
       employeeId: employeeId.trim().toUpperCase(),
+      deviceAlias: deviceAlias.trim() || profile.deviceAlias || 'Terminal Mobile Maintenance',
       role: role.trim() || 'Technicien Maintenance',
       department: department.trim() || 'Maintenance Industrielle',
       companyName: companyName.trim() || 'CIOB Industrie',
@@ -225,7 +252,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
     };
     await onSaveProfile(nextProfile);
     onNotify?.(
-      `Profil enregistré : ${formatTechnicianSignature(nextProfile)} (pré-remplissage actif).`
+      `Profil enregistré : ${formatTechnicianSignature(nextProfile)} (synchro réseau mise à jour).`
     );
   };
 
@@ -245,12 +272,59 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
     onNotify?.(`Pointage du ${shiftDate} enregistré (${reg}h + ${ot}h HS).`);
   };
 
+  const handleExportWorkHoursCsv = async () => {
+    const header = ['Date', 'Technicien', 'Matricule', 'Equipe/Poste', 'Zone', 'Heures Normales', 'Heures Suppl. (HS)', 'Observation'];
+    const rows = workLogs.map((log) => [
+      log.date,
+      profile.fullName,
+      profile.employeeId,
+      SHIFT_LABELS[log.shiftType] || log.shiftType,
+      log.zoneCode,
+      log.regularHours,
+      log.overtimeHours,
+      log.note || '',
+    ]);
+    rows.push([
+      'TOTAL',
+      profile.fullName,
+      profile.employeeId,
+      `${hoursSummary.totalDaysWorked} jours`,
+      profile.assignedZoneCode,
+      hoursSummary.totalRegularHours,
+      hoursSummary.totalOvertimeHours,
+      `Total cumulé ${hoursSummary.totalHours}h | GMAO terrain ${hoursSummary.loggedInterventionHours}h`,
+    ]);
+
+    const csvContent =
+      '\uFEFF' +
+      [header, ...rows]
+        .map((line) => line.map((cell) => escapeCsvCell(cell)).join(';'))
+        .join('\r\n');
+    const fileName = `pointage_${profile.employeeId}_${new Date().toISOString().slice(0, 10)}.csv`;
+    const file = new File([csvContent], fileName, { type: 'text/csv;charset=utf-8' });
+    const res = await shareFilesOrTextNative({
+      title: `Feuille d’heures ${profile.fullName}`,
+      text: `Bilan pointage : ${hoursSummary.totalRegularHours}h normales + ${hoursSummary.totalOvertimeHours}h HS.`,
+      files: [file],
+      fallbackDownload: { blob: file, fileName },
+    });
+    onNotify?.(
+      res.method === 'native-files' || res.method === 'WEB_SHARE_FILES'
+        ? 'Feuille d’heures partagée.'
+        : `Feuille d’heures « ${fileName} » exportée.`
+    );
+  };
+
   // -------------------------------------------------------------------------
-  // Tab 2: Real Hardware Telemetry & Native Permissions
+  // Tab 2: Real Hardware Telemetry, Wake Lock & OS Permissions
   // -------------------------------------------------------------------------
   const [telemetry, setTelemetry] = useState<DeviceHardwareTelemetry | null>(null);
   const [cameraStatus, setCameraStatus] = useState<string>('Non testée sur ce terminal');
   const [isRefreshingTelemetry, setIsRefreshingTelemetry] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockSentinelRef = useRef<{ release: () => Promise<void>; released: boolean } | null>(
+    null
+  );
 
   const refreshTelemetry = async () => {
     setIsRefreshingTelemetry(true);
@@ -264,22 +338,42 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
 
   useEffect(() => {
     void refreshTelemetry();
+    return () => {
+      if (wakeLockSentinelRef.current && !wakeLockSentinelRef.current.released) {
+        void wakeLockSentinelRef.current.release().catch(() => {});
+      }
+    };
   }, []);
 
   const handleRequestNotifications = async () => {
     const res = await requestNativeNotificationPermission();
     await refreshTelemetry();
-    onNotify?.(
-      res === 'granted'
-        ? 'Permission Notifications OS activée.'
-        : `Statut Notifications : ${res}`
-    );
+    if (res === 'granted') {
+      const notifResult = await dispatchSystemNotification({
+        title: 'GMAO Field Ledger — Notifications Actives',
+        body: `Terminal ${profile.deviceAlias} prêt pour les alertes PM et réseau atelier.`,
+        tag: 'gmao-perm-test',
+        url: '/?tab=profile',
+      });
+      onNotify?.(
+        notifResult.ok
+          ? 'Notifications OS activées et notification de test envoyée.'
+          : 'Permission Notifications accordée.'
+      );
+    } else if (res === 'denied') {
+      onNotify?.(
+        'Notifications bloquées par le navigateur : autorisez-les depuis l’icône cadenas de la barre d’adresse.'
+      );
+    } else {
+      onNotify?.(`Statut Notifications : ${res}`);
+    }
   };
 
   const handleProbeCamera = async () => {
     setCameraStatus('Vérification capteur optique...');
     const res = await probeAndRequestCameraPermission();
     setCameraStatus(res.detail);
+    await refreshTelemetry();
     onNotify?.(res.detail);
   };
 
@@ -289,42 +383,84 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
     onNotify?.('Stockage persistant IndexedDB vérifié.');
   };
 
+  const handleToggleWakeLock = async () => {
+    const nav = navigator as Navigator & {
+      wakeLock?: {
+        request: (t: 'screen') => Promise<{ release: () => Promise<void>; released: boolean }>;
+      };
+    };
+    if (!nav.wakeLock) {
+      onNotify?.('Screen Wake Lock non supporté par ce navigateur.');
+      return;
+    }
+    if (wakeLockActive && wakeLockSentinelRef.current) {
+      try {
+        await wakeLockSentinelRef.current.release();
+      } catch {
+        // Ignore
+      }
+      wakeLockSentinelRef.current = null;
+      setWakeLockActive(false);
+      onNotify?.('Maintien écran allumé désactivé.');
+      return;
+    }
+    try {
+      const sentinel = await nav.wakeLock.request('screen');
+      wakeLockSentinelRef.current = sentinel;
+      setWakeLockActive(true);
+      onNotify?.('Écran maintenu allumé pour lecture de schémas sur site.');
+    } catch {
+      setWakeLockActive(false);
+      onNotify?.('Impossible d’activer le maintien d’écran (mode économie d’énergie ?).');
+    }
+  };
+
   // -------------------------------------------------------------------------
-  // Tab 3: Local LAN / FTP / Colleague Peer Sync (Zero External Cloud)
+  // Tab 3: REAL Multi-Device Network Sync (WebSocket + Broadcast + File Share)
   // -------------------------------------------------------------------------
-  const [syncMode, setSyncMode] = useState<LocalPeerSyncConfig['mode']>(
-    localSyncConfig?.mode || 'OFFLINE_ONLY'
+  const [channelCode, setChannelCode] = useState(
+    localSyncConfig?.syncChannelCode || 'CIOB-ATELIER-01'
   );
-  const [lanHostIp, setLanHostIp] = useState(
-    localSyncConfig?.lanHostIp || localSyncConfig?.localHostIp || '192.168.1.50'
-  );
-  const [lanPort, setLanPort] = useState(
-    String(localSyncConfig?.lanPort ?? localSyncConfig?.port ?? 8080)
-  );
-  const [ftpSubPath, setFtpSubPath] = useState(
-    localSyncConfig?.ftpSubPath || localSyncConfig?.ftpRootPath || '/gmao_sync/packets'
-  );
-  const [autoSyncOnWifi, setAutoSyncOnWifi] = useState(
-    Boolean(localSyncConfig?.autoSyncOnWifi ?? localSyncConfig?.autoBroadcastAlertsOnLan)
+  const [channelPin, setChannelPin] = useState(localSyncConfig?.syncChannelPin || '');
+  const [autoMergePackets, setAutoMergePackets] = useState(
+    localSyncConfig?.autoMergeIncomingPackets !== false
   );
 
   useEffect(() => {
-    setSyncMode(localSyncConfig?.mode || 'OFFLINE_ONLY');
-    setLanHostIp(localSyncConfig?.lanHostIp || localSyncConfig?.localHostIp || '192.168.1.50');
-    setLanPort(String(localSyncConfig?.lanPort ?? localSyncConfig?.port ?? 8080));
-    setFtpSubPath(
-      localSyncConfig?.ftpSubPath || localSyncConfig?.ftpRootPath || '/gmao_sync/packets'
-    );
-    setAutoSyncOnWifi(
-      Boolean(localSyncConfig?.autoSyncOnWifi ?? localSyncConfig?.autoBroadcastAlertsOnLan)
-    );
+    setChannelCode(localSyncConfig?.syncChannelCode || 'CIOB-ATELIER-01');
+    setChannelPin(localSyncConfig?.syncChannelPin || '');
+    setAutoMergePackets(localSyncConfig?.autoMergeIncomingPackets !== false);
   }, [localSyncConfig]);
 
   const [peerKind, setPeerKind] = useState<PeerPacketKind>('SHIFT_HANDOFF');
+  const [targetDeviceId, setTargetDeviceId] = useState<string>('ALL');
   const [peerMessage, setPeerMessage] = useState(
     'Relève fin de poste : interventions du jour & alertes actives.'
   );
+  const [isPinging, setIsPinging] = useState(false);
   const peerFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const otherLivePeers = useMemo(
+    () => peerSyncSnapshot.livePeers.filter((p) => !p.isSelf),
+    [peerSyncSnapshot.livePeers]
+  );
+
+  const peerTargetOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      {
+        value: 'ALL',
+        badge: `${peerSyncSnapshot.livePeers.length} en ligne`,
+        label: 'Tous les appareils du canal atelier',
+      },
+      ...otherLivePeers.map((p) => ({
+        value: p.deviceId,
+        badge: p.employeeId || 'PAIR',
+        label: `${p.technicianName} (${p.alias})`,
+        description: `${p.zoneCode || 'Usine'} · ${p.ipAddress}`,
+      })),
+    ],
+    [otherLivePeers, peerSyncSnapshot.livePeers.length]
+  );
 
   const peerKindOptions = useMemo<SelectOption<PeerPacketKind>[]>(
     () => [
@@ -352,30 +488,8 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
     [techNotes.length]
   );
 
-  const isIpValidPrivateLan = useMemo(() => isPrivateLanHost(lanHostIp), [lanHostIp]);
-
-  const handleSaveLanConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isIpValidPrivateLan) {
-      onNotify?.(
-        'Adresse IP refusée : seule une IP réseau local privé (192.168.x.x, 10.x.x.x, .local) est autorisée.'
-      );
-      return;
-    }
-    const nextCfg: LocalPeerSyncConfig = {
-      ...localSyncConfig,
-      mode: syncMode,
-      lanHostIp: lanHostIp.trim(),
-      lanPort: Math.max(1, Math.min(65535, Number(lanPort) || 8080)),
-      ftpSubPath: ftpSubPath.trim() || '/gmao-sync',
-      autoSyncOnWifi,
-    };
-    await onSaveLocalSyncConfig(nextCfg);
-    onNotify?.('Configuration réseau local LAN / FTP enregistrée.');
-  };
-
-  const handleSharePeerPacket = async () => {
-    const packet = buildPeerSyncPacket({
+  const buildCurrentOutgoingPacket = (): PeerSyncPacket =>
+    buildPeerSyncPacket({
       profile,
       kind: peerKind,
       targetZoneCode: profile.assignedZoneCode,
@@ -398,11 +512,64 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
       zones: peerKind === 'FULL_DELTA_SYNC' ? zones : undefined,
     });
 
+  const handleSaveChannelConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeSyncChannelCode(channelCode);
+    setChannelCode(normalized);
+    const nextCfg: LocalPeerSyncConfig = {
+      ...localSyncConfig,
+      mode: 'LAN_WIFI_HTTP',
+      syncChannelCode: normalized,
+      syncChannelPin: channelPin.trim().slice(0, 32),
+      autoMergeIncomingPackets: autoMergePackets,
+      updatedAt: new Date().toISOString(),
+    };
+    await onSaveLocalSyncConfig(nextCfg);
+    onNotify?.(`Canal réseau « ${normalized} » appliqué et connecté.`);
+  };
+
+  const handlePingAndPull = async () => {
+    setIsPinging(true);
+    try {
+      const res = await onPingAndPullChannel();
+      if (res.ok) {
+        onNotify?.(
+          `Liaison réseau vérifiée (${res.latencyMs ?? 1} ms) · ${otherLivePeers.length} autre(s) appareil(s) connecté(s).`
+        );
+      } else {
+        onNotify?.(res.error || 'Serveur de synchronisation injoignable.');
+      }
+    } finally {
+      setIsPinging(false);
+    }
+  };
+
+  const handleBroadcastOverNetwork = async () => {
+    const packet = buildCurrentOutgoingPacket();
+    const res = await onBroadcastPeerPacket(
+      packet,
+      targetDeviceId !== 'ALL' ? targetDeviceId : undefined
+    );
+    if (res.sentLive) {
+      onNotify?.(
+        res.deliveredCount > 0
+          ? `Paquet transmis en direct à ${res.deliveredCount} appareil(s) sur ${peerSyncSnapshot.roomCode}.`
+          : `Paquet publié sur le canal ${peerSyncSnapshot.roomCode} (disponible pour les pairs à la connexion).`
+      );
+    } else {
+      onNotify?.(
+        res.error || 'Hors-ligne : paquet enregistré en file d’envoi automatique.'
+      );
+    }
+  };
+
+  const handleSharePeerPacketFile = async () => {
+    const packet = buildCurrentOutgoingPacket();
     const packetFile = serializePeerSyncPacket(packet);
 
     const res = await shareFilesOrTextNative({
       title: `Paquet Collègue GMAO (${peerKind}) — ${profile.fullName}`,
-      text: `[${profile.companyName}] Paquet GMAO LAN de ${formatTechnicianSignature(
+      text: `[${profile.companyName}] Paquet GMAO de ${formatTechnicianSignature(
         profile
       )} : ${peerMessage}`,
       files: [packetFile],
@@ -414,6 +581,23 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
       onNotify?.('Résumé du paquet copié dans le presse-papiers.');
     } else {
       onNotify?.('Paquet collègue partagé via le système Android / Wi-Fi.');
+    }
+  };
+
+  const handleSharePairingLink = async () => {
+    const baseOrigin =
+      peerSyncSnapshot.lanUrls[0] ||
+      (typeof window !== 'undefined' ? window.location.origin : '');
+    const room = normalizeSyncChannelCode(channelCode);
+    const joinUrl = `${baseOrigin}/?tab=profile&syncRoom=${encodeURIComponent(room)}`;
+    const res = await shareFilesOrTextNative({
+      title: `Rejoindre le canal GMAO ${room}`,
+      text: `Ouvrez ce lien sur un autre téléphone ou PC du même réseau pour synchroniser en direct sur le canal ${room} :\n${joinUrl}`,
+    });
+    if (res.method === 'clipboard' || res.method === 'CLIPBOARD_FALLBACK') {
+      onNotify?.(`Lien d’appairage (${room}) copié dans le presse-papiers.`);
+    } else {
+      onNotify?.(`Lien d’appairage (${room}) prêt au partage.`);
     }
   };
 
@@ -438,17 +622,48 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
     }
   };
 
+  const networkBadgeMeta = useMemo(() => {
+    if (peerSyncSnapshot.status === 'connected') {
+      return {
+        label: peerSyncSnapshot.latencyMs
+          ? `En ligne · ${peerSyncSnapshot.latencyMs} ms`
+          : 'En ligne · WS actif',
+        pillClass: 'bg-emerald-50 border-emerald-200 text-[#047857]',
+        isOnline: true,
+      };
+    }
+    if (peerSyncSnapshot.status === 'auth_error') {
+      return {
+        label: 'PIN refusé',
+        pillClass: 'bg-rose-50 border-rose-200 text-[#BE123C]',
+        isOnline: false,
+      };
+    }
+    if (peerSyncSnapshot.status === 'connecting') {
+      return {
+        label: 'Connexion...',
+        pillClass: 'bg-amber-50 border-amber-200 text-[#B45309]',
+        isOnline: false,
+      };
+    }
+    return {
+      label: 'Hors-ligne',
+      pillClass: 'bg-[#F2F4F7] border-slate-200 text-slate-600',
+      isOnline: false,
+    };
+  }, [peerSyncSnapshot.status, peerSyncSnapshot.latencyMs]);
+
   return (
-    <div className="space-y-3 pb-6">
+    <div className="w-full min-w-0 max-w-full overflow-x-clip space-y-3 pb-8">
       {/* =====================================================================
        * STICKY SAMSUNG ONE UI 8 CAPSULE SUB-TAB BAR
        * ===================================================================== */}
-      <div className="sticky top-[62px] z-20 rounded-[24px] p-2 bg-white/88 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_12px_26px_-10px_rgba(15,23,42,0.14)]">
-        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-full bg-[#F2F4F7]">
+      <div className="sticky top-[62px] z-20 w-full min-w-0 overflow-hidden rounded-[24px] p-2 bg-white/88 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_12px_26px_-10px_rgba(15,23,42,0.14)]">
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-full bg-[#F2F4F7] min-w-0">
           <button
             type="button"
             onClick={() => setSubTab('identity')}
-            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap min-w-0 ${
               subTab === 'identity'
                 ? 'bg-[#0369A1] text-white shadow-xs'
                 : 'text-slate-600'
@@ -460,7 +675,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
           <button
             type="button"
             onClick={() => setSubTab('device')}
-            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap min-w-0 ${
               subTab === 'device'
                 ? 'bg-[#0F766E] text-white shadow-xs'
                 : 'text-slate-600'
@@ -472,7 +687,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
           <button
             type="button"
             onClick={() => setSubTab('lansync')}
-            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap min-w-0 ${
               subTab === 'lansync'
                 ? 'bg-[#047857] text-white shadow-xs'
                 : 'text-slate-600'
@@ -480,6 +695,11 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
           >
             <Wifi className="w-3.5 h-3.5 shrink-0" />
             <span>Sync LAN</span>
+            {otherLivePeers.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-white/25 text-[9.5px] font-mono tabular-nums">
+                {otherLivePeers.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -488,19 +708,19 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
        * SUB-TAB 1: TECHNICIAN IDENTITY + WORK HOURS & OVERTIME
        * =================================================================== */}
       {subTab === 'identity' && (
-        <div className="space-y-3">
-          {/* Technician Identity Card — Native One UI Surface (Light Crisp / Dark Frosted) */}
+        <div className="space-y-3 min-w-0">
+          {/* Technician Identity Card */}
           <div className={`${CARD_SURFACE_CLASS} space-y-3`}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
+            <div className="flex items-start justify-between gap-2.5 min-w-0">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 <div className="w-11 h-11 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
                   <UserCheck className="w-5 h-5" />
                 </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-mono font-bold text-slate-500 uppercase tracking-wide tabular-nums">
-                    {profile.employeeId} · Node {profile.deviceId}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10.5px] font-mono font-bold text-slate-500 uppercase tracking-wide truncate tabular-nums">
+                    {profile.employeeId} · {profile.deviceAlias}
                   </div>
-                  <h3 className="text-[16px] font-extrabold text-slate-900 leading-snug truncate">
+                  <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug truncate">
                     {profile.fullName}
                   </h3>
                   <p className="text-xs text-slate-600 truncate">
@@ -513,19 +733,19 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
               </span>
             </div>
 
-            <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/80 px-3 py-2 flex flex-col gap-0.5 text-[11px] min-w-0">
               <span className="font-semibold text-slate-500">Signature auto rapports A4</span>
-              <span className="font-mono font-bold text-[#047857]">
+              <span className="font-mono font-bold text-[#047857] break-words">
                 {formatTechnicianSignature(profile)}
               </span>
             </div>
 
             {Array.isArray(profile.certifications) && profile.certifications.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-1.5 min-w-0">
                 {profile.certifications.slice(0, 5).map((cert) => (
                   <span
                     key={cert}
-                    className="px-2.5 py-0.5 rounded-full bg-[#F2F4F7] border border-slate-200/70 text-[10px] font-semibold text-slate-700"
+                    className="max-w-full truncate px-2.5 py-0.5 rounded-full bg-[#F2F4F7] border border-slate-200/70 text-[10px] font-semibold text-slate-700"
                   >
                     {cert}
                   </span>
@@ -536,59 +756,71 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
 
           {/* Work Hours & Overtime Dashboard */}
           <div className={`${CARD_SURFACE_CLASS} space-y-3.5`}>
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0369A1]">
-                  Temps de Travail & Heures Supplémentaires
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0369A1] block truncate">
+                  Temps de Travail & Heures Suppl.
                 </span>
-                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
-                  Bilan Pointage & Heures Terrain GMAO
+                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5 leading-snug">
+                  Bilan Pointage & Heures Terrain
                 </h3>
               </div>
-              <div className="w-9 h-9 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
-                <Clock className="w-4 h-4" />
-              </div>
+              <button
+                type="button"
+                onClick={handleExportWorkHoursCsv}
+                className="min-h-[36px] px-3 rounded-full bg-[#F2F4F7] border border-slate-200/80 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                <div className="text-[11px] font-semibold text-slate-500">Jours Travaillés</div>
+            <div className="grid grid-cols-2 gap-2.5 min-w-0">
+              <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                <div className="text-[11px] font-semibold text-slate-500 truncate">
+                  Jours Travaillés
+                </div>
                 <div className="text-base font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
-                  {hoursSummary.totalDaysWorked} j{' '}
-                  <span className="text-[11px] font-semibold text-[#0369A1]">
-                    ({hoursSummary.currentMonthDays} ce mois)
-                  </span>
+                  {hoursSummary.totalDaysWorked} j
+                </div>
+                <div className="text-[10.5px] font-semibold text-[#0369A1] truncate">
+                  {hoursSummary.currentMonthDays} j ce mois
                 </div>
               </div>
 
-              <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                <div className="text-[11px] font-semibold text-slate-500">Heures Normales</div>
+              <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                <div className="text-[11px] font-semibold text-slate-500 truncate">
+                  Heures Normales
+                </div>
                 <div className="text-base font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
                   {hoursSummary.totalRegularHours} h
                 </div>
+                <div className="text-[10.5px] font-semibold text-slate-500 truncate">
+                  Cumul pointé
+                </div>
               </div>
 
-              <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200/80">
-                <div className="text-[11px] font-semibold text-[#B45309]">
+              <div className="min-w-0 p-3 rounded-2xl bg-amber-50/80 border border-amber-200/80">
+                <div className="text-[11px] font-semibold text-[#B45309] truncate">
                   Heures Suppl. (HS)
                 </div>
                 <div className="text-base font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
-                  +{hoursSummary.totalOvertimeHours} h{' '}
-                  <span className="text-[11px] font-semibold text-[#B45309]">
-                    (Total {hoursSummary.totalHours}h)
-                  </span>
+                  +{hoursSummary.totalOvertimeHours} h
+                </div>
+                <div className="text-[10.5px] font-semibold text-[#B45309] truncate">
+                  Total {hoursSummary.totalHours} h
                 </div>
               </div>
 
-              <div className="p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200/80">
-                <div className="text-[11px] font-semibold text-[#047857]">
-                  Heures Terrain GMAO
+              <div className="min-w-0 p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200/80">
+                <div className="text-[11px] font-semibold text-[#047857] truncate">
+                  Heures Terrain
                 </div>
                 <div className="text-base font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
-                  {hoursSummary.loggedInterventionHours} h{' '}
-                  <span className="text-[11px] font-semibold text-[#047857]">
-                    ({records.length} fiches)
-                  </span>
+                  {hoursSummary.loggedInterventionHours} h
+                </div>
+                <div className="text-[10.5px] font-semibold text-[#047857] truncate">
+                  {records.length} fiches GMAO
                 </div>
               </div>
             </div>
@@ -596,13 +828,15 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
             {/* Quick Shift Pointage Form */}
             <form
               onSubmit={handleAddShiftSubmit}
-              className="pt-3 border-t border-slate-200/80 space-y-2.5"
+              className="pt-3 border-t border-slate-200/80 space-y-2.5 min-w-0"
             >
-              <div className="text-xs font-extrabold text-slate-800">
-                Pointer une journée ou un poste
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                <Clock className="w-3.5 h-3.5 text-[#0369A1] shrink-0" />
+                <span>Pointer une journée ou un poste</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="block">
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
                   <span className="text-[11px] font-bold text-slate-700">Date</span>
                   <input
                     type="date"
@@ -612,7 +846,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                   />
                 </label>
 
-                <div>
+                <div className="min-w-0">
                   <span className="block text-[11px] font-bold text-slate-700 mb-1">
                     Équipe / Poste
                   </span>
@@ -626,9 +860,11 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                     onChange={(v) => setShiftType(v as ShiftType)}
                   />
                 </div>
+              </div>
 
-                <label className="block">
-                  <span className="text-[11px] font-bold text-slate-700">
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
+                  <span className="text-[11px] font-bold text-slate-700 block truncate">
                     Heures Normales (h)
                   </span>
                   <input
@@ -642,8 +878,8 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                   />
                 </label>
 
-                <label className="block">
-                  <span className="text-[11px] font-bold text-[#B45309]">
+                <label className="block min-w-0">
+                  <span className="text-[11px] font-bold text-[#B45309] block truncate">
                     Heures Suppl. HS (h)
                   </span>
                   <input
@@ -658,7 +894,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 </label>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <span className="block text-[11px] font-bold text-slate-700 mb-1">
                   Zone d’intervention du poste
                 </span>
@@ -673,36 +909,36 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </div>
 
-              <div className="flex items-center gap-2 pt-0.5">
+              <div className="flex items-center gap-2 pt-0.5 min-w-0">
                 <input
                   type="text"
                   value={shiftNote}
                   onChange={(e) => setShiftNote(e.target.value)}
                   placeholder="Note de poste (ex: Astreinte ELV-06)..."
-                  className="flex-1 min-h-[44px] px-3.5 py-2 rounded-full border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-[#0284C7]"
+                  className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-full border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-[#0284C7]"
                 />
                 <button
                   type="submit"
                   className="min-h-[44px] px-4 rounded-full bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 shadow-xs hover:opacity-95 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Pointer
+                  <span>Pointer</span>
                 </button>
               </div>
             </form>
 
             {/* Recent Shift Logs */}
             {workLogs.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-slate-200/70">
+              <div className="space-y-1.5 pt-2 border-t border-slate-200/70 min-w-0">
                 <div className="text-[11px] font-bold text-slate-500">
                   Derniers pointages enregistrés ({workLogs.length})
                 </div>
                 {workLogs.slice(0, 6).map((log) => (
                   <div
                     key={log.id}
-                    className="px-3 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-2 text-xs"
+                    className="px-3 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-2 text-xs min-w-0"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono font-extrabold text-slate-900 tabular-nums">
                           {log.date}
@@ -715,7 +951,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                             +{log.overtimeHours}h HS
                           </span>
                         )}
-                        <span className="text-[10px] font-mono font-semibold text-slate-500">
+                        <span className="text-[10px] font-mono font-semibold text-slate-500 truncate max-w-full">
                           {log.zoneCode} · {SHIFT_LABELS[log.shiftType] || log.shiftType}
                         </span>
                       </div>
@@ -742,15 +978,15 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
           <form onSubmit={handleSaveIdentity} className={`${CARD_SURFACE_CLASS} space-y-3`}>
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#0369A1]">
-                Identité Technicien & Affectation Usine
+                Identité Technicien & Terminal
               </span>
               <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
                 Paramètres Utilisateur & Pré-remplissage A4
               </h3>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <label className="block">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">Nom & Prénom *</span>
                 <input
                   type="text"
@@ -761,7 +997,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </label>
 
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">Matricule / ID *</span>
                 <input
                   type="text"
@@ -772,17 +1008,18 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </label>
 
-              <label className="block">
-                <span className="text-[11px] font-bold text-slate-700">Entreprise / Usine</span>
+              <label className="block min-w-0">
+                <span className="text-[11px] font-bold text-slate-700">Nom de cet Appareil (Réseau)</span>
                 <input
                   type="text"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
+                  value={deviceAlias}
+                  onChange={(e) => setDeviceAlias(e.target.value)}
+                  placeholder="Ex: Galaxy S24 — Youssef"
                   className={FIELD_INPUT_CLASS}
                 />
               </label>
 
-              <div>
+              <div className="min-w-0">
                 <span className="block text-[11px] font-bold text-slate-700 mb-1">
                   Zone Usine Affectée
                 </span>
@@ -797,7 +1034,17 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </div>
 
-              <label className="block">
+              <label className="block min-w-0">
+                <span className="text-[11px] font-bold text-slate-700">Entreprise / Usine</span>
+                <input
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  className={FIELD_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">Fonction / Rôle</span>
                 <input
                   type="text"
@@ -807,7 +1054,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </label>
 
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">Service / Département</span>
                 <input
                   type="text"
@@ -817,17 +1064,7 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </label>
 
-              <label className="block">
-                <span className="text-[11px] font-bold text-slate-700">Poste / Équipe</span>
-                <input
-                  type="text"
-                  value={shiftLabel}
-                  onChange={(e) => setShiftLabel(e.target.value)}
-                  className={FIELD_INPUT_CLASS}
-                />
-              </label>
-
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">Téléphone / DECT</span>
                 <input
                   type="text"
@@ -839,7 +1076,17 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
               </label>
             </div>
 
-            <label className="block">
+            <label className="block min-w-0">
+              <span className="text-[11px] font-bold text-slate-700">Poste / Équipe</span>
+              <input
+                type="text"
+                value={shiftLabel}
+                onChange={(e) => setShiftLabel(e.target.value)}
+                className={FIELD_INPUT_CLASS}
+              />
+            </label>
+
+            <label className="block min-w-0">
               <span className="text-[11px] font-bold text-slate-700">
                 Habilitations & Certifications (séparées par virgule)
               </span>
@@ -856,28 +1103,31 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
               type="submit"
               className="w-full min-h-[46px] rounded-full bg-[#0369A1] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm hover:opacity-95 cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              Enregistrer Profil & Activer Pré-remplissage
+              <Save className="w-4 h-4 shrink-0" />
+              <span>Enregistrer Profil & Pré-remplissage</span>
             </button>
           </form>
         </div>
       )}
 
       {/* ===================================================================
-       * SUB-TAB 2: DEVICE HARDWARE TELEMETRY & NATIVE OS PERMISSIONS
+       * SUB-TAB 2: REAL HARDWARE TELEMETRY & NATIVE OS CONTROLS
        * =================================================================== */}
       {subTab === 'device' && (
-        <div className="space-y-3">
+        <div className="space-y-3 min-w-0">
           {/* Hardware Telemetry Card */}
           <div className={`${CARD_SURFACE_CLASS} space-y-3.5`}>
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
-                  Télémétrie Matérielle & Capacités PWA
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0F766E] block truncate">
+                  Télémétrie Matérielle Réelle (W3C)
                 </span>
-                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
-                  Diagnostic Terminal ({profile.deviceAlias})
+                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5 truncate">
+                  {profile.deviceAlias}
                 </h3>
+                <p className="text-[11px] font-mono text-slate-500 truncate">
+                  {telemetry?.userAgentSummary || 'Détection...'} · {telemetry?.screenResolution || '—'} ({telemetry?.devicePixelRatio || 1}x)
+                </p>
               </div>
               <button
                 type="button"
@@ -888,70 +1138,69 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${isRefreshingTelemetry ? 'animate-spin' : ''}`}
                 />
-                Actualiser
+                <span>Actualiser</span>
               </button>
             </div>
 
             {telemetry && (
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2">
                   <div className="w-8 h-8 rounded-xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
                     <BatteryCharging className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-slate-500">Batterie</div>
-                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-slate-500 truncate">Batterie</div>
+                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
                       {telemetry.batteryLevelPercent !== null
                         ? `${telemetry.batteryLevelPercent}% ${
                             telemetry.batteryCharging ? '⚡' : ''
                           }`
-                        : 'Gérée par OS'}
+                        : 'Gérée OS'}
                     </div>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2.5">
+                <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2">
                   <div className="w-8 h-8 rounded-xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
                     <Cpu className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-slate-500">CPU / RAM</div>
-                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-slate-500 truncate">CPU / RAM</div>
+                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
                       {telemetry.hardwareConcurrency || '?'} cœurs ·{' '}
                       {telemetry.deviceMemoryGb ? `${telemetry.deviceMemoryGb} Go` : 'Auto'}
                     </div>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2.5">
+                <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2">
                   <div className="w-8 h-8 rounded-xl bg-violet-50 text-[#6D28D9] flex items-center justify-center shrink-0">
                     <HardDrive className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      Coffre IndexedDB
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-slate-500 truncate">
+                      IndexedDB
                     </div>
-                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
                       {(telemetry.storageUsageBytes / (1024 * 1024)).toFixed(2)} Mo
                     </div>
-                    <div className="text-[10px] font-semibold text-[#047857]">
-                      {telemetry.storagePersisted ? 'Persistant ✓' : 'Mode standard'}
+                    <div className="text-[10px] font-semibold text-[#047857] truncate">
+                      {telemetry.storagePersisted ? 'Persistant ✓' : 'Standard'}
                     </div>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2.5">
+                <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2">
                   <div className="w-8 h-8 rounded-xl bg-amber-50 text-[#B45309] flex items-center justify-center shrink-0">
-                    <Share2 className="w-4 h-4" />
+                    <Activity className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-slate-500">Partage OS</div>
-                    <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
-                      {telemetry.canShareFiles
-                        ? 'Web Share L2 ✓'
-                        : telemetry.canShare
-                        ? 'Web Share Texte ✓'
-                        : 'Export Direct'}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-slate-500 truncate">PWA / SW</div>
+                    <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5 truncate">
+                      SW: {telemetry.serviceWorkerState}
+                    </div>
+                    <div className="text-[10px] font-semibold text-slate-500 truncate">
+                      {telemetry.pwaCacheCount} cache(s) · {telemetry.detectedCameraCount} cam.
                     </div>
                   </div>
                 </div>
@@ -960,10 +1209,10 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
           </div>
 
           {/* Samsung One UI Grouped Settings List for Hardware Permissions */}
-          <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] overflow-hidden shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="w-full min-w-0 bg-white/95 border border-sky-900/[0.08] rounded-[26px] overflow-hidden shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]">
             <div className="px-4 pt-4 pb-2.5 border-b border-slate-200/70">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
-                Autorisations Matérielles & Intégration Android
+              <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0F766E]">
+                Autorisations Matérielles & OS
               </span>
               <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
                 Contrôles Système du Terminal
@@ -974,18 +1223,18 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
               <button
                 type="button"
                 onClick={handleRequestStoragePersist}
-                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer min-w-0"
               >
-                <div className="flex items-start gap-3 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0 mt-0.5">
                     <ShieldCheck className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-snug">
                       Verrouiller le Stockage Persistant
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Protège la base IndexedDB et les PDF joints contre la purge OS
+                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      Protège IndexedDB et les PDF contre la purge OS
                     </div>
                   </div>
                 </div>
@@ -997,44 +1246,83 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
               <button
                 type="button"
                 onClick={handleRequestNotifications}
-                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer min-w-0"
               >
-                <div className="flex items-start gap-3 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0 mt-0.5">
                     <Bell className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-snug">
                       Notifications Système & Barre d’état
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Alertes PM échues, ruptures stock SKU et attentes critiques
+                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      {telemetry?.notificationPermission === 'granted'
+                        ? 'Actif — cliquez pour envoyer une notification test'
+                        : telemetry?.notificationPermission === 'denied'
+                        ? 'Bloquées dans le navigateur (cadenas URL)'
+                        : 'Alertes PM échues, ruptures SKU et messages pairs'}
                     </div>
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] font-mono text-[10px] font-extrabold shrink-0">
-                  {telemetry?.notificationPermission || 'Vérifier'}
+                  {telemetry?.notificationPermission === 'granted'
+                    ? 'Tester ✓'
+                    : telemetry?.notificationPermission || 'Vérifier'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={handleProbeCamera}
-                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer min-w-0"
               >
-                <div className="flex items-start gap-3 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-2xl bg-amber-50 text-[#B45309] flex items-center justify-center shrink-0 mt-0.5">
                     <Camera className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900">
-                      Accès Caméra Optique (Scanner QR Machine)
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-snug">
+                      Caméra Optique ({telemetry?.detectedCameraCount ?? 0} détectée)
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{cameraStatus}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                      {cameraStatus}
+                    </div>
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[#B45309] font-mono text-[10px] font-extrabold shrink-0">
                   Tester
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleWakeLock}
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer min-w-0"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4338CA] flex items-center justify-center shrink-0 mt-0.5">
+                    <MonitorSmartphone className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-snug">
+                      Maintenir l’écran allumé (Schémas)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      {telemetry?.wakeLockSupported
+                        ? 'Empêche la mise en veille pendant le dépannage'
+                        : 'Non supporté sur cet appareil'}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full font-mono text-[10px] font-extrabold shrink-0 border ${
+                    wakeLockActive
+                      ? 'bg-emerald-50 border-emerald-200 text-[#047857]'
+                      : 'bg-[#F2F4F7] border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {wakeLockActive ? 'ACTIF ✓' : 'Activer'}
                 </span>
               </button>
             </div>
@@ -1043,34 +1331,143 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
       )}
 
       {/* ===================================================================
-       * SUB-TAB 3: LOCAL LAN / WI-FI / FTP PEER SYNC (ZERO EXTERNAL CLOUD)
+       * SUB-TAB 3: REAL LIVE MULTI-DEVICE NETWORK SYNC & PEER INBOX
        * =================================================================== */}
       {subTab === 'lansync' && (
-        <div className="space-y-3">
-          {/* 1-Tap Colleague Peer Packet Share & Import */}
-          <div className={`${CARD_SURFACE_CLASS} space-y-3.5`}>
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#047857]">
-                  Partage Pair-à-Pair Collègue (Zéro Cloud Externe)
-                </span>
-                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
-                  Envoyer une Relève, Alerte ou Dossier
+        <div className="space-y-3 min-w-0">
+          {/* Live WebSocket Status & Connected Devices */}
+          <div className={`${CARD_SURFACE_CLASS} space-y-3`}>
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold inline-flex items-center gap-1 ${networkBadgeMeta.pillClass}`}
+                  >
+                    {networkBadgeMeta.isOnline ? (
+                      <Wifi className="w-3 h-3 shrink-0" />
+                    ) : (
+                      <WifiOff className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>{networkBadgeMeta.label}</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] font-mono text-[10px] font-extrabold truncate max-w-full">
+                    Canal: {peerSyncSnapshot.roomCode}
+                  </span>
+                </div>
+                <h3 className="text-[15px] font-extrabold text-slate-900 mt-1.5 leading-snug">
+                  Terminaux Connectés en Direct ({peerSyncSnapshot.livePeers.length})
                 </h3>
-                <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                  Génère un paquet signé <code className="font-mono">.gmao.peer.json</code> pour
-                  Quick Share, Wi-Fi Direct, WhatsApp ou Drive.
-                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handlePingAndPull}
+                disabled={isPinging}
+                className="min-h-[38px] px-3 rounded-full bg-[#F2F4F7] border border-slate-200/80 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isPinging ? 'animate-spin' : ''}`} />
+                <span>Tester & Sync</span>
+              </button>
+            </div>
+
+            {peerSyncSnapshot.lastError && (
+              <div className="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-[11px] text-[#BE123C] font-bold break-words">
+                {peerSyncSnapshot.lastError}
+              </div>
+            )}
+
+            {peerSyncSnapshot.outboxCount > 0 && (
+              <div className="px-3 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-[#B45309] font-bold">
+                {peerSyncSnapshot.outboxCount} paquet(s) en file d’attente hors-ligne (envoi auto dès reconnexion).
+              </div>
+            )}
+
+            {/* Real Live Peers List */}
+            <div className="space-y-1.5 min-w-0">
+              {peerSyncSnapshot.livePeers.length === 0 ? (
+                <div className="px-3 py-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 text-xs text-slate-600">
+                  Aucun terminal connecté au canal pour l’instant. Cliquez sur « Tester & Sync » ou ouvrez l’application sur un second appareil.
+                </div>
+              ) : (
+                peerSyncSnapshot.livePeers.map((peer) => (
+                  <div
+                    key={peer.deviceId}
+                    className="px-3 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-2 text-xs min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-extrabold text-slate-900 truncate">
+                          {peer.technicianName}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono font-extrabold ${
+                            peer.isSelf
+                              ? 'bg-[#E0F2FE] text-[#0369A1]'
+                              : 'bg-emerald-50 text-[#047857]'
+                          }`}
+                        >
+                          {peer.isSelf ? 'CE TERMINAL' : peer.employeeId || 'EN LIGNE'}
+                        </span>
+                      </div>
+                      <div className="text-[10.5px] font-mono text-slate-500 truncate mt-0.5">
+                        {peer.alias} · {peer.zoneCode || 'Usine'} · {peer.ipAddress}
+                      </div>
+                    </div>
+                    <CheckCircle2
+                      className={`w-4 h-4 shrink-0 ${
+                        peer.isSelf ? 'text-[#0369A1]' : 'text-[#047857]'
+                      }`}
+                    />
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Real LAN Address & 1-Tap Pairing Link */}
+            <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] font-bold text-slate-500">
+                  Adresse(s) réseau détectées par le serveur
+                </div>
+                <div className="text-[11px] font-mono font-bold text-slate-800 truncate">
+                  {peerSyncSnapshot.lanUrls.length > 0
+                    ? peerSyncSnapshot.lanUrls.join(' · ')
+                    : typeof window !== 'undefined'
+                    ? window.location.origin
+                    : 'Local'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSharePairingLink}
+                className="min-h-[38px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Lien appairage</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 1-Tap Live Broadcast & Native File Share */}
+          <div className={`${CARD_SURFACE_CLASS} space-y-3.5`}>
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#047857]">
+                  Diffusion Temps Réel & Fichier Signé
+                </span>
+                <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5 leading-snug">
+                  Transmettre Relève, Alerte ou Savoir
+                </h3>
               </div>
               <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
                 <Radio className="w-4 h-4" />
               </div>
             </div>
 
-            <div className="space-y-3">
-              <div>
+            <div className="space-y-3 min-w-0">
+              <div className="min-w-0">
                 <span className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Type de paquet à transmettre au collègue
+                  Contenu du paquet
                 </span>
                 <OneUISelect
                   variant="field"
@@ -1083,9 +1480,24 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </div>
 
-              <label className="block">
+              <div className="min-w-0">
+                <span className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Destinataire sur le réseau
+                </span>
+                <OneUISelect
+                  variant="field"
+                  size="md"
+                  ariaLabel="Destinataire réseau"
+                  sheetTitle="Choisir le terminal cible"
+                  value={targetDeviceId}
+                  options={peerTargetOptions}
+                  onChange={setTargetDeviceId}
+                />
+              </div>
+
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">
-                  Message / Consigne pour le collègue
+                  Message / Consigne pour l’équipe
                 </span>
                 <input
                   type="text"
@@ -1095,14 +1507,23 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                 />
               </label>
 
-              <div className="grid grid-cols-1 gap-2 pt-0.5">
+              <div className="grid grid-cols-1 gap-2 pt-0.5 min-w-0">
                 <button
                   type="button"
-                  onClick={handleSharePeerPacket}
+                  onClick={handleBroadcastOverNetwork}
                   className="w-full min-h-[46px] px-4 rounded-full bg-[#047857] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm hover:opacity-95 cursor-pointer"
                 >
-                  <Share2 className="w-4 h-4" />
-                  Partager au Collègue (Android Share / Wi-Fi / WhatsApp)
+                  <Send className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Diffuser en Direct sur le Réseau</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSharePeerPacketFile}
+                  className="w-full min-h-[44px] px-4 rounded-full bg-[#E0F2FE] text-[#0369A1] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Partager Fichier (.gmao.peer.json)</span>
                 </button>
 
                 <input
@@ -1117,132 +1538,144 @@ export const TechnicianProfileAdminView: React.FC<TechnicianProfileAdminViewProp
                   onClick={() => peerFileInputRef.current?.click()}
                   className="w-full min-h-[44px] px-4 rounded-full bg-[#F2F4F7] text-slate-800 border border-slate-200/80 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-slate-200/70 cursor-pointer"
                 >
-                  <Upload className="w-4 h-4" />
-                  Importer un paquet collègue (.gmao.peer.json)
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Importer un Fichier Paquet Collègue</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Local LAN / Wi-Fi / FTP Configuration */}
-          <form onSubmit={handleSaveLanConfig} className={`${CARD_SURFACE_CLASS} space-y-3.5`}>
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0369A1]">
-                  Réseau Local Usine (Intranet RFC1918)
+          {/* Real Incoming Network Packets Inbox */}
+          <div className={`${CARD_SURFACE_CLASS} space-y-3`}>
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Inbox className="w-4 h-4 text-[#0369A1] shrink-0" />
+                <h3 className="text-[14px] font-extrabold text-slate-900 truncate">
+                  Boîte de Réception Réseau ({peerInbox.length})
+                </h3>
+              </div>
+              {peerInbox.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearInbox}
+                  className="text-[11px] font-bold text-slate-500 hover:text-[#BE123C] cursor-pointer shrink-0"
+                >
+                  Vider
+                </button>
+              )}
+            </div>
+
+            {peerInbox.length === 0 ? (
+              <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 text-xs text-slate-500">
+                Aucun paquet reçu sur cette session. Les envois depuis un autre onglet ou téléphone sur « {peerSyncSnapshot.roomCode} » apparaîtront ici en temps réel.
+              </div>
+            ) : (
+              <div className="space-y-2 min-w-0">
+                {peerInbox.map((item) => (
+                  <div
+                    key={item.packet.packetId}
+                    className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 space-y-1.5 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-xs font-extrabold text-slate-900 truncate">
+                        {item.packet.senderName} ({item.packet.senderEmployeeId})
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono font-extrabold shrink-0 ${
+                          item.merged
+                            ? 'bg-emerald-50 text-[#047857] border border-emerald-200'
+                            : 'bg-amber-50 text-[#B45309] border border-amber-200'
+                        }`}
+                      >
+                        {item.merged ? 'Fusionné ✓' : 'À fusionner'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 break-words">
+                      [{item.packet.kind}] {item.packet.message}
+                    </p>
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
+                      <span>
+                        Via {item.transport} · {item.receivedAtIso.slice(11, 19)}
+                      </span>
+                      {!item.merged && (
+                        <button
+                          type="button"
+                          onClick={() => onMergeInboxPacket(item.packet.packetId)}
+                          className="px-2.5 py-1 rounded-full bg-[#0369A1] text-white font-bold cursor-pointer"
+                        >
+                          Fusionner
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Workshop Channel & Security Settings */}
+          <form onSubmit={handleSaveChannelConfig} className={`${CARD_SURFACE_CLASS} space-y-3`}>
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0369A1]">
+                  Canal & Sécurité Atelier
                 </span>
                 <h3 className="text-[15px] font-extrabold text-slate-900 mt-0.5">
-                  Passerelle Wi-Fi Locale / Dossier FTP Atelier
+                  Configuration du Canal Multi-Appareils
                 </h3>
               </div>
               <div className="w-9 h-9 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
-                <Network className="w-4 h-4" />
+                <Lock className="w-4 h-4" />
               </div>
             </div>
 
-            <div>
-              <span className="block text-[11px] font-bold text-slate-700 mb-1">
-                Mode de synchronisation locale
-              </span>
-              <OneUISelect
-                variant="field"
-                size="md"
-                ariaLabel="Mode de synchronisation locale"
-                sheetTitle="Mode de synchronisation LAN"
-                value={syncMode}
-                options={SYNC_MODE_OPTIONS}
-                onChange={(v) => setSyncMode(v as LocalPeerSyncConfig['mode'])}
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <label className="col-span-2 block">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-bold text-slate-700">
-                  IP Hôte Local / NAS (Privée)
+                  Code Canal Atelier *
                 </span>
                 <input
                   type="text"
-                  value={lanHostIp}
-                  onChange={(e) => setLanHostIp(e.target.value)}
-                  placeholder="192.168.1.50"
-                  className={`${FIELD_INPUT_CLASS} font-mono ${
-                    isIpValidPrivateLan ? '' : 'border-rose-400 text-[#BE123C]'
-                  }`}
+                  required
+                  value={channelCode}
+                  onChange={(e) => setChannelCode(e.target.value)}
+                  placeholder="CIOB-ATELIER-01"
+                  className={`${FIELD_INPUT_CLASS} font-mono uppercase`}
                 />
               </label>
 
-              <label className="block">
-                <span className="text-[11px] font-bold text-slate-700">Port</span>
+              <label className="block min-w-0">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Code PIN Équipe (optionnel)
+                </span>
                 <input
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={lanPort}
-                  onChange={(e) => setLanPort(e.target.value)}
-                  className={`${FIELD_INPUT_CLASS} font-mono tabular-nums`}
+                  type="password"
+                  value={channelPin}
+                  onChange={(e) => setChannelPin(e.target.value)}
+                  placeholder="Vide = ouvert LAN"
+                  className={`${FIELD_INPUT_CLASS} font-mono`}
                 />
               </label>
             </div>
 
-            {!isIpValidPrivateLan && (
-              <div className="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-[11px] text-[#BE123C] font-bold">
-                Sécurité : seules les adresses LAN privées (192.168.x.x, 10.x.x.x, 172.16–31.x.x ou
-                .local) sont acceptées.
-              </div>
-            )}
-
-            <label className="block">
-              <span className="text-[11px] font-bold text-slate-700">
-                Chemin dossier partagé FTP / SMB
-              </span>
-              <input
-                type="text"
-                value={ftpSubPath}
-                onChange={(e) => setFtpSubPath(e.target.value)}
-                className={`${FIELD_INPUT_CLASS} font-mono`}
-              />
-            </label>
-
-            <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-xs font-bold text-slate-800">
-                Préparer le paquet delta automatiquement sur Wi-Fi atelier
+            <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-3 cursor-pointer min-w-0">
+              <span className="text-xs font-bold text-slate-800 leading-snug">
+                Fusionner automatiquement les paquets reçus dans IndexedDB
               </span>
               <input
                 type="checkbox"
-                checked={autoSyncOnWifi}
-                onChange={(e) => setAutoSyncOnWifi(e.target.checked)}
+                checked={autoMergePackets}
+                onChange={(e) => setAutoMergePackets(e.target.checked)}
                 className="w-4 h-4 accent-[#0369A1] shrink-0"
               />
             </label>
-
-            {/* Trusted Peer Colleagues */}
-            <div className="space-y-1.5 pt-1">
-              <div className="text-[11px] font-bold text-slate-600">
-                Pairs & Postes Collègues Déclarés sur le LAN (
-                {(localSyncConfig?.trustedPeers || []).length})
-              </div>
-              {(localSyncConfig?.trustedPeers || []).map((peer) => (
-                <div
-                  key={peer.id}
-                  className="px-3 py-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-slate-900 truncate">{peer.alias}</div>
-                    <div className="text-[11px] font-mono text-slate-500 truncate">
-                      {peer.role} · {peer.ipAddress}
-                    </div>
-                  </div>
-                  <CheckCircle2 className="w-4 h-4 text-[#047857] shrink-0" />
-                </div>
-              ))}
-            </div>
 
             <button
               type="submit"
               className="w-full min-h-[46px] rounded-full bg-[#0369A1] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm hover:opacity-95 cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              Enregistrer Configuration Réseau Local
+              <Copy className="w-4 h-4 shrink-0" />
+              <span>Appliquer & Rejoindre le Canal</span>
             </button>
           </form>
         </div>

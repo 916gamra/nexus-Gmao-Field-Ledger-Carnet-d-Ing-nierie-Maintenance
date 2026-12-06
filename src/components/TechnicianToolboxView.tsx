@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  BookmarkPlus,
   BookOpen,
   Calculator,
   Check,
   Cog,
+  Cpu,
   Droplets,
   Edit3,
   Pin,
   Plus,
+  Radio,
   RotateCcw,
   Search,
   Share2,
@@ -40,12 +43,21 @@ import { buildPeerSyncPacket } from '../domain/peerSyncProtocol';
 import { shareFilesOrTextNative } from '../platform/nativeBridge';
 import { OneUISelect, SelectOption } from './OneUISelect';
 
+interface BroadcastOutcome {
+  sentLive: boolean;
+  queuedOffline: boolean;
+  deliveredCount: number;
+  method: string;
+  error?: string;
+}
+
 interface TechnicianToolboxViewProps {
   techNotes: TechKnowledgeNote[];
   machines: Machine[];
   profile: TechnicianProfile;
   onSaveTechNote: (note: TechKnowledgeNote) => Promise<boolean>;
   onDeleteTechNote: (noteId: string) => Promise<void>;
+  onBroadcastTechNote?: (note: TechKnowledgeNote) => Promise<BroadcastOutcome | void>;
   onNotify?: (msg: string) => void;
 }
 
@@ -104,13 +116,37 @@ const CATEGORY_META: Record<
 
 export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   techNotes,
+  machines,
   profile,
   onSaveTechNote,
   onDeleteTechNote,
+  onBroadcastTechNote,
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<ToolboxSubTab>('calculators');
   const [activeCalc, setActiveCalc] = useState<ActiveCalculatorId>('ohm');
+  const [selectedMachineCode, setSelectedMachineCode] = useState<string>('NONE');
+
+  // -------------------------------------------------------------------------
+  // Machine Options for Calculator & Note Context Linking
+  // -------------------------------------------------------------------------
+  const machineSelectOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      { value: 'NONE', badge: 'GÉN', label: 'Calcul général atelier (toutes machines)' },
+      ...machines.map((m) => ({
+        value: m.code,
+        badge: m.code,
+        label: m.name,
+        subtitle: m.zone ? `${m.family} · ${m.zone}` : m.family,
+      })),
+    ],
+    [machines]
+  );
+
+  const selectedMachine = useMemo(
+    () => machines.find((m) => m.code === selectedMachineCode) || null,
+    [machines, selectedMachineCode]
+  );
 
   // -------------------------------------------------------------------------
   // 1. Ohm's Law State (enter any 2)
@@ -146,13 +182,17 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   const [motorEffPercent, setMotorEffPercent] = useState<string>('90');
 
   const motorResult = useMemo(() => {
+    const toNumOrZero = (raw: string) => {
+      const n = Number(raw);
+      return raw.trim() === '' || !Number.isFinite(n) ? 0 : n;
+    };
     return solveThreePhaseMotor({
       mode: motorMode,
-      voltageV: Number(motorVoltage) || 400,
-      powerKw: Number(motorPowerKw) || 0,
-      currentA: Number(motorCurrentA) || 0,
-      powerFactorCosPhi: Number(motorCosPhi) || 0.85,
-      efficiencyPercent: Number(motorEffPercent) || 90,
+      voltageV: toNumOrZero(motorVoltage),
+      powerKw: toNumOrZero(motorPowerKw),
+      currentA: toNumOrZero(motorCurrentA),
+      powerFactorCosPhi: toNumOrZero(motorCosPhi),
+      efficiencyPercent: toNumOrZero(motorEffPercent),
     });
   }, [motorMode, motorVoltage, motorPowerKw, motorCurrentA, motorCosPhi, motorEffPercent]);
 
@@ -165,11 +205,15 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   const [hydFlowLpm, setHydFlowLpm] = useState<string>('45');
 
   const hydResult = useMemo(() => {
+    const toNumOrZero = (raw: string) => {
+      const n = Number(raw);
+      return raw.trim() === '' || !Number.isFinite(n) ? 0 : n;
+    };
     return solveHydraulics({
-      pressureBar: Number(hydPressureBar) || 0,
-      boreDiameterMm: Number(hydBoreMm) || 0,
-      rodDiameterMm: Number(hydRodMm) || 0,
-      flowRateLpm: Number(hydFlowLpm) || 0,
+      pressureBar: toNumOrZero(hydPressureBar),
+      boreDiameterMm: toNumOrZero(hydBoreMm),
+      rodDiameterMm: toNumOrZero(hydRodMm),
+      flowRateLpm: toNumOrZero(hydFlowLpm),
     });
   }, [hydPressureBar, hydBoreMm, hydRodMm, hydFlowLpm]);
 
@@ -182,11 +226,15 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   const [trPowerKw, setTrPowerKw] = useState<string>('7.5');
 
   const trResult = useMemo(() => {
+    const toNumOrZero = (raw: string) => {
+      const n = Number(raw);
+      return raw.trim() === '' || !Number.isFinite(n) ? 0 : n;
+    };
     return solveTransmission({
-      driverRpm: Number(trDriverRpm) || 0,
-      driverDiameterMm: Number(trDriverDiaMm) || 0,
-      drivenDiameterMm: Number(trDrivenDiaMm) || 0,
-      transmittedPowerKw: Number(trPowerKw) || 0,
+      driverRpm: toNumOrZero(trDriverRpm),
+      driverDiameterMm: toNumOrZero(trDriverDiaMm),
+      drivenDiameterMm: toNumOrZero(trDrivenDiaMm),
+      transmittedPowerKw: toNumOrZero(trPowerKw),
     });
   }, [trDriverRpm, trDriverDiaMm, trDrivenDiaMm, trPowerKw]);
 
@@ -209,10 +257,10 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     []
   );
 
-  const unitResult = useMemo(
-    () => convertIndustrialUnit(Number(unitValue) || 0, unitKind),
-    [unitValue, unitKind]
-  );
+  const unitResult = useMemo(() => {
+    const parsed = Number(unitValue);
+    return convertIndustrialUnit(Number.isFinite(parsed) ? parsed : 0, unitKind);
+  }, [unitValue, unitKind]);
 
   // -------------------------------------------------------------------------
   // Part 2: Carnet de Savoir-Faire (Knowledge Base) State
@@ -221,11 +269,13 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   const [noteCategoryFilter, setNoteCategoryFilter] = useState<TechNoteCategory | 'ALL'>('ALL');
   const [editingNote, setEditingNote] = useState<TechKnowledgeNote | null>(null);
   const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
+  const [broadcastingNoteId, setBroadcastingNoteId] = useState<string | null>(null);
 
   // Form fields for Note Bottom-Sheet
   const [draftTitle, setDraftTitle] = useState('');
   const [draftCategory, setDraftCategory] = useState<TechNoteCategory>('ELECTRIQUE');
   const [draftTaskContext, setDraftTaskContext] = useState('');
+  const [draftLinkedMachineCode, setDraftLinkedMachineCode] = useState<string>('NONE');
   const [draftContent, setDraftContent] = useState('');
   const [draftSafetyWarning, setDraftSafetyWarning] = useState('');
   const [draftTagsText, setDraftTagsText] = useState('');
@@ -265,6 +315,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     setDraftTitle('');
     setDraftCategory('ELECTRIQUE');
     setDraftTaskContext('');
+    setDraftLinkedMachineCode(selectedMachineCode !== 'NONE' ? selectedMachineCode : 'NONE');
     setDraftContent('');
     setDraftSafetyWarning('');
     setDraftTagsText('');
@@ -277,6 +328,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     setDraftTitle(note.title);
     setDraftCategory(note.category);
     setDraftTaskContext(note.taskContext || note.summary || '');
+    setDraftLinkedMachineCode(note.linkedMachineCode || 'NONE');
     setDraftContent(note.content);
     setDraftSafetyWarning(note.safetyWarning || '');
     setDraftTagsText(note.tags.join(', '));
@@ -298,6 +350,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
       title: draftTitle.trim(),
       category: draftCategory,
       taskContext: draftTaskContext.trim() || 'Intervention générale terrain',
+      linkedMachineCode: draftLinkedMachineCode !== 'NONE' ? draftLinkedMachineCode : undefined,
       content: draftContent.trim(),
       safetyWarning: draftSafetyWarning.trim() || undefined,
       tags,
@@ -316,6 +369,40 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     );
   };
 
+  const handleSaveCalculationAsNote = async (params: {
+    title: string;
+    category: TechNoteCategory;
+    taskContext: string;
+    lines: string[];
+    tags: string[];
+    safetyWarning?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const machineTag = selectedMachine ? `${selectedMachine.code} (${selectedMachine.name})` : null;
+    const saved: TechKnowledgeNote = {
+      id: `tn_calc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: machineTag ? `[${selectedMachine!.code}] ${params.title}` : params.title,
+      category: params.category,
+      taskContext: params.taskContext,
+      linkedMachineCode: selectedMachine?.code,
+      content: [
+        ...(machineTag ? [`Machine ciblée : ${machineTag}`] : []),
+        ...params.lines,
+        `Calcul validé le ${new Date().toLocaleDateString('fr-FR')} à ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`,
+      ].join('\n'),
+      safetyWarning: params.safetyWarning,
+      tags: Array.from(
+        new Set([...(selectedMachine ? [selectedMachine.code] : []), ...params.tags, 'CALCUL'])
+      ),
+      authorName: formatTechnicianSignature(profile),
+      pinned: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await onSaveTechNote(saved);
+    onNotify?.(`Calcul archivé dans Savoir-Faire : « ${saved.title} ».`);
+  };
+
   const handleTogglePin = async (note: TechKnowledgeNote) => {
     await onSaveTechNote({
       ...note,
@@ -324,10 +411,30 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     });
   };
 
+  const handleBroadcastNoteLive = async (note: TechKnowledgeNote) => {
+    if (!onBroadcastTechNote) return;
+    setBroadcastingNoteId(note.id);
+    try {
+      const res = await onBroadcastTechNote(note);
+      if (res && res.sentLive) {
+        onNotify?.(
+          `Fiche « ${note.title} » diffusée en direct à ${Math.max(1, res.deliveredCount)} terminal(aux).`
+        );
+      } else if (res && res.queuedOffline) {
+        onNotify?.('Réseau indisponible : fiche mise en file d’attente Sync LAN.');
+      } else {
+        onNotify?.(`Fiche « ${note.title} » transmise au canal atelier.`);
+      }
+    } finally {
+      setBroadcastingNoteId(null);
+    }
+  };
+
   const handleShareNoteWithColleague = async (note: TechKnowledgeNote) => {
     const packet = buildPeerSyncPacket({
       profile,
       kind: 'TECH_NOTE_SHARE',
+      title: `Savoir-Faire : ${note.title}`,
       message: `Partage fiche savoir-faire : ${note.title}`,
       techNotes: [note],
     });
@@ -341,6 +448,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
     const readableSummary = [
       `[CARNET SAVOIR-FAIRE GMAO] ${note.title}`,
       `Domaine : ${CATEGORY_META[note.category].label} | Tâche : ${note.taskContext || note.summary || 'Terrain'}`,
+      note.linkedMachineCode ? `Machine : ${note.linkedMachineCode}` : '',
       note.safetyWarning ? `SÉCURITÉ LOTO : ${note.safetyWarning}` : '',
       '',
       note.content,
@@ -366,7 +474,10 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   };
 
   const handleShareCalcSummary = async (title: string, summaryLines: string[]) => {
-    const text = [`[CALCULATEUR GMAO — ${title}]`, ...summaryLines].join('\n');
+    const header = selectedMachine
+      ? `[CALCULATEUR GMAO — ${title} · ${selectedMachine.code}]`
+      : `[CALCULATEUR GMAO — ${title}]`;
+    const text = [header, ...summaryLines, `— ${formatTechnicianSignature(profile)}`].join('\n');
     const res = await shareFilesOrTextNative({ title, text });
     if (res.method === 'clipboard' || res.method === 'CLIPBOARD_FALLBACK') {
       onNotify?.('Résultat du calcul copié dans le presse-papiers.');
@@ -376,16 +487,16 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
   };
 
   return (
-    <div className="space-y-3 pb-4">
+    <div className="w-full min-w-0 max-w-full overflow-x-clip space-y-3 pb-6">
       {/* =====================================================================
        * STICKY SAMSUNG ONE UI 8 CAPSULE SWITCHER & FILTERS
        * ===================================================================== */}
-      <div className="sticky top-[62px] z-20 rounded-[24px] p-2 bg-white/88 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_12px_26px_-10px_rgba(15,23,42,0.14)] space-y-2">
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-full bg-[#F2F4F7]">
+      <div className="sticky top-[62px] z-20 w-full min-w-0 max-w-full overflow-hidden rounded-[24px] p-2.5 bg-white/90 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_12px_26px_-10px_rgba(15,23,42,0.14)] space-y-2">
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-full bg-[#F2F4F7] min-w-0">
           <button
             type="button"
             onClick={() => setSubTab('calculators')}
-            className={`min-h-[38px] px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] min-w-0 px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               subTab === 'calculators'
                 ? 'bg-[#0369A1] text-white shadow-xs'
                 : 'text-slate-600'
@@ -397,7 +508,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('knowledge')}
-            className={`min-h-[38px] px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] min-w-0 px-2 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               subTab === 'knowledge'
                 ? 'bg-[#047857] text-white shadow-xs'
                 : 'text-slate-600'
@@ -409,7 +520,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
         </div>
 
         {subTab === 'calculators' ? (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {(
               [
                 { id: 'ohm', label: 'Loi d’Ohm', Icon: Zap },
@@ -425,7 +536,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setActiveCalc(id)}
-                  className={`min-h-[32px] px-3 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap transition-colors ${
+                  className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap transition-colors ${
                     active
                       ? 'bg-[#0F172A] text-white'
                       : 'bg-[#F8FAFC] border border-slate-200 text-slate-700'
@@ -438,8 +549,8 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
             })}
           </div>
         ) : (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -447,7 +558,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   value={noteQuery}
                   onChange={(e) => setNoteQuery(e.target.value)}
                   placeholder="Rechercher procédure, LOTO, réglage..."
-                  className="w-full min-h-[40px] rounded-full border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-900"
+                  className="w-full min-w-0 box-border min-h-[40px] rounded-full border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-900"
                 />
                 {noteQuery && (
                   <button
@@ -470,11 +581,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setNoteCategoryFilter('ALL')}
-                className={`min-h-[30px] px-3 rounded-full text-[10.5px] font-bold shrink-0 cursor-pointer whitespace-nowrap ${
+                className={`min-h-[30px] px-2.5 rounded-full text-[10.5px] font-bold shrink-0 cursor-pointer whitespace-nowrap ${
                   noteCategoryFilter === 'ALL'
                     ? 'bg-[#0F172A] text-white'
                     : 'bg-[#F8FAFC] border border-slate-200 text-slate-700'
@@ -487,7 +598,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   key={cat}
                   type="button"
                   onClick={() => setNoteCategoryFilter(cat)}
-                  className={`min-h-[30px] px-3 rounded-full text-[10.5px] font-bold shrink-0 cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[30px] px-2.5 rounded-full text-[10.5px] font-bold shrink-0 cursor-pointer whitespace-nowrap ${
                     noteCategoryFilter === cat
                       ? 'bg-[#0F172A] text-white'
                       : 'bg-[#F8FAFC] border border-slate-200 text-slate-700'
@@ -510,21 +621,44 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22 }}
-          className="space-y-3"
+          className="space-y-3 min-w-0"
         >
+          {/* Machine Context Link Selector (connects Calculators directly to Machine Fleet) */}
+          <div className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[22px] p-3 shadow-[0_6px_18px_-10px_rgba(3,105,161,0.10)] flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
+              <Cpu className="w-4 h-4" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-0.5">
+                Machine liée au calcul (optionnel)
+              </span>
+              <OneUISelect
+                value={selectedMachineCode}
+                options={machineSelectOptions}
+                onChange={setSelectedMachineCode}
+                ariaLabel="Machine liée au calcul"
+                sheetTitle="Associer une machine du parc"
+                variant="field"
+              />
+            </div>
+          </div>
+
           {/* 1. OHM'S LAW & POWER SOLVER */}
           {activeCalc === 'ohm' && (
-            <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5">
-              <div className="flex items-start justify-between gap-2.5">
-                <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              data-card="calc-ohm"
+              className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-2xl bg-amber-50 text-[#B45309] flex items-center justify-center shrink-0">
                     <Zap className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                       Électrotechnique · Saisir 2 grandeurs
                     </p>
-                    <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug">
+                    <h3 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
                       Loi d’Ohm & Puissance (P, U, I, R)
                     </h3>
                   </div>
@@ -544,9 +678,9 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Tension U (V)
                   </span>
                   <input
@@ -555,11 +689,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     value={ohmU}
                     onChange={(e) => setOhmU(e.target.value)}
                     placeholder="400"
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Courant I (A)
                   </span>
                   <input
@@ -568,11 +702,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     value={ohmI}
                     onChange={(e) => setOhmI(e.target.value)}
                     placeholder="12.5"
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Résistance R (Ω)
                   </span>
                   <input
@@ -581,11 +715,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     value={ohmR}
                     onChange={(e) => setOhmR(e.target.value)}
                     placeholder="32"
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Puissance P (W)
                   </span>
                   <input
@@ -594,73 +728,100 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     value={ohmP}
                     onChange={(e) => setOhmP(e.target.value)}
                     placeholder="5000"
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
               {ohmResult.ok ? (
-                <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-mono font-bold text-[#0369A1]">
+                <div className="pt-3 border-t border-slate-200/80 space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="text-[10.5px] font-mono font-bold text-[#0369A1] truncate min-w-0">
                       {ohmResult.formulasUsed.join(' · ')}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleShareCalcSummary('Loi d’Ohm (P, U, I, R)', [
-                          `U = ${ohmResult.voltageV} V`,
-                          `I = ${ohmResult.currentA} A`,
-                          `R = ${ohmResult.resistanceOhm} Ω`,
-                          `P = ${ohmResult.powerW} W (${ohmResult.powerKw} kW)`,
-                          `Formules : ${ohmResult.formulasUsed.join(' | ')}`,
-                        ])
-                      }
-                      className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>Partager</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSaveCalculationAsNote({
+                            title: `Loi d’Ohm : ${ohmResult.voltageV}V / ${ohmResult.currentA}A`,
+                            category: 'ELECTRIQUE',
+                            taskContext: 'Mesure & Vérification Électrique',
+                            lines: [
+                              `Tension U = ${ohmResult.voltageV} V`,
+                              `Courant I = ${ohmResult.currentA} A`,
+                              `Résistance R = ${ohmResult.resistanceOhm} Ω`,
+                              `Puissance P = ${ohmResult.powerW} W (${ohmResult.powerKw} kW)`,
+                              `Formules : ${ohmResult.formulasUsed.join(' | ')}`,
+                            ],
+                            tags: ['OHM', 'ELECTRIQUE'],
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span>Sauver</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareCalcSummary('Loi d’Ohm (P, U, I, R)', [
+                            `U = ${ohmResult.voltageV} V`,
+                            `I = ${ohmResult.currentA} A`,
+                            `R = ${ohmResult.resistanceOhm} Ω`,
+                            `P = ${ohmResult.powerW} W (${ohmResult.powerKw} kW)`,
+                            `Formules : ${ohmResult.formulasUsed.join(' | ')}`,
+                          ])
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Partager</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <div className="grid grid-cols-2 gap-2 min-w-0">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Tension (U)
                       </div>
-                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5 truncate">
                         {ohmResult.voltageV} V
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Intensité (I)
                       </div>
-                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5 truncate">
                         {ohmResult.currentA} A
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Résistance (R)
                       </div>
-                      <div className="text-base font-mono font-extrabold text-[#047857] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#047857] tabular-nums mt-0.5 truncate">
                         {ohmResult.resistanceOhm} Ω
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Puissance (P)
                       </div>
-                      <div className="text-sm font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
-                        {ohmResult.powerW} W ({ohmResult.powerKw} kW)
+                      <div className="text-base font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
+                        {ohmResult.powerW} W
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 tabular-nums truncate">
+                        = {ohmResult.powerKw} kW
                       </div>
                     </div>
                   </div>
                 </div>
               ) : (
                 <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-[#B45309] font-semibold">
-                  Saisissez au moins 2 valeurs strictement positives (U, I, R ou P) pour afficher le résultat.
+                  {ohmResult.error}
                 </div>
               )}
             </div>
@@ -668,26 +829,45 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
 
           {/* 2. 3-PHASE MOTOR CALCULATOR */}
           {activeCalc === 'motor3ph' && (
-            <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5">
-              <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
-                  <Sparkles className="w-4 h-4" />
+            <div
+              data-card="calc-motor"
+              className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                      IEC 60034 · NF C 15-100 Triphasé
+                    </p>
+                    <h3 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
+                      Moteur 3~ · In, Relais Ir & Câble Cu
+                    </h3>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    IEC 60034 · NF C 15-100 Triphasé
-                  </p>
-                  <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                    Moteur 3~ · In, Relais Ir & Câble Cu
-                  </h3>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMotorVoltage('400');
+                    setMotorPowerKw('');
+                    setMotorCurrentA('');
+                    setMotorCosPhi('0.85');
+                    setMotorEffPercent('90');
+                  }}
+                  className="min-h-[36px] px-3 rounded-full bg-[#F2F4F7] text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-slate-200/70"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Vider</span>
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-full bg-[#F2F4F7]">
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-full bg-[#F2F4F7] min-w-0">
                 <button
                   type="button"
                   onClick={() => setMotorMode('KW_TO_A')}
-                  className={`min-h-[36px] px-2 rounded-full text-[11px] font-extrabold cursor-pointer ${
+                  className={`min-h-[36px] min-w-0 px-2 rounded-full text-[11px] font-extrabold cursor-pointer truncate ${
                     motorMode === 'KW_TO_A'
                       ? 'bg-[#0369A1] text-white shadow-xs'
                       : 'text-slate-600'
@@ -698,7 +878,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setMotorMode('A_TO_KW')}
-                  className={`min-h-[36px] px-2 rounded-full text-[11px] font-extrabold cursor-pointer ${
+                  className={`min-h-[36px] min-w-0 px-2 rounded-full text-[11px] font-extrabold cursor-pointer truncate ${
                     motorMode === 'A_TO_KW'
                       ? 'bg-[#0369A1] text-white shadow-xs'
                       : 'text-slate-600'
@@ -708,49 +888,52 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
-                    Tension Réseau U (V)
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                    Tension U (V)
                   </span>
                   <input
                     type="number"
                     value={motorVoltage}
                     onChange={(e) => setMotorVoltage(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="400"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
 
                 {motorMode === 'KW_TO_A' ? (
-                  <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-700">
-                      Puissance Arbre P (kW)
+                  <label className="block min-w-0">
+                    <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                      Puissance P (kW)
                     </span>
                     <input
                       type="number"
                       step="any"
                       value={motorPowerKw}
                       onChange={(e) => setMotorPowerKw(e.target.value)}
-                      className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                      placeholder="11"
+                      className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                     />
                   </label>
                 ) : (
-                  <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-700">
-                      Courant Mesuré I (A)
+                  <label className="block min-w-0">
+                    <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                      Courant I (A)
                     </span>
                     <input
                       type="number"
                       step="any"
                       value={motorCurrentA}
                       onChange={(e) => setMotorCurrentA(e.target.value)}
-                      className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                      placeholder="21.5"
+                      className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                     />
                   </label>
                 )}
 
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Facteur cos φ
                   </span>
                   <input
@@ -758,11 +941,12 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     step="0.01"
                     value={motorCosPhi}
                     onChange={(e) => setMotorCosPhi(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="0.85"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Rendement η (%)
                   </span>
                   <input
@@ -770,69 +954,97 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     step="1"
                     value={motorEffPercent}
                     onChange={(e) => setMotorEffPercent(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="90"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
-              {motorResult.ok && (
-                <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-mono font-bold text-[#0369A1]">
+              {motorResult.ok ? (
+                <div className="pt-3 border-t border-slate-200/80 space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="text-[10.5px] font-mono font-bold text-[#0369A1] truncate min-w-0">
                       Réseau {motorVoltage}V · {motorResult.apparentPowerKva} kVA
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleShareCalcSummary(`Moteur 3~ ${motorResult.shaftPowerKw} kW`, [
-                          `Courant nominal In = ${motorResult.lineCurrentA} A`,
-                          `Puissance arbre = ${motorResult.shaftPowerKw} kW`,
-                          `Puissance apparente = ${motorResult.apparentPowerKva} kVA`,
-                          `Réglage relais thermique = ${motorResult.thermalRelayMinA} A à ${motorResult.thermalRelayMaxA} A`,
-                          `Section câble Cu conseillée = ${motorResult.recommendedCableMm2}`,
-                        ])
-                      }
-                      className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>Partager</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSaveCalculationAsNote({
+                            title: `Moteur 3~ ${motorResult.shaftPowerKw} kW (${motorVoltage}V)`,
+                            category: 'ELECTRIQUE',
+                            taskContext: 'Protection & Câblage Moteur Triphasé',
+                            lines: [
+                              `Courant nominal In = ${motorResult.lineCurrentA} A`,
+                              `Puissance arbre = ${motorResult.shaftPowerKw} kW (S = ${motorResult.apparentPowerKva} kVA)`,
+                              `Réglage relais thermique Ir = ${motorResult.thermalRelayMinA} – ${motorResult.thermalRelayMaxA} A`,
+                              `Câble cuivre conseillé = ${motorResult.recommendedCableMm2}`,
+                            ],
+                            tags: ['MOTEUR', 'NF-C-15-100', 'RELAIS'],
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span>Sauver</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareCalcSummary(`Moteur 3~ ${motorResult.shaftPowerKw} kW`, [
+                            `Courant nominal In = ${motorResult.lineCurrentA} A`,
+                            `Puissance arbre = ${motorResult.shaftPowerKw} kW`,
+                            `Puissance apparente = ${motorResult.apparentPowerKva} kVA`,
+                            `Réglage relais thermique = ${motorResult.thermalRelayMinA} A à ${motorResult.thermalRelayMaxA} A`,
+                            `Section câble Cu conseillée = ${motorResult.recommendedCableMm2}`,
+                          ])
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Partager</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <div className="grid grid-cols-2 gap-2 min-w-0">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Courant Ligne In
                       </div>
-                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5 truncate">
                         {motorResult.lineCurrentA} A
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Puissance Utile
                       </div>
-                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5 truncate">
                         {motorResult.shaftPowerKw} kW
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Relais Thermique Ir
                       </div>
-                      <div className="text-xs font-mono font-extrabold text-[#047857] tabular-nums mt-0.5">
-                        {motorResult.thermalRelayMinA} – {motorResult.thermalRelayMaxA} A
+                      <div className="text-xs font-mono font-extrabold text-[#047857] tabular-nums mt-0.5 truncate">
+                        {motorResult.thermalRelayMinA}–{motorResult.thermalRelayMaxA} A
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Câble Conseillé
                       </div>
-                      <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5">
+                      <div className="text-xs font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
                         {motorResult.recommendedCableMm2}
                       </div>
                     </div>
                   </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-rose-50/80 border border-rose-200 text-xs text-[#BE123C] font-semibold">
+                  {motorResult.error}
                 </div>
               )}
             </div>
@@ -840,36 +1052,55 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
 
           {/* 3. HYDRAULICS CALCULATOR */}
           {activeCalc === 'hydraulics' && (
-            <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5">
-              <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-cyan-50 text-[#0E7490] flex items-center justify-center shrink-0">
-                  <Droplets className="w-4 h-4" />
+            <div
+              data-card="calc-hydraulics"
+              className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-2xl bg-cyan-50 text-[#0E7490] flex items-center justify-center shrink-0">
+                    <Droplets className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                      Oléohydraulique · F = P×S · P = P×Q/600
+                    </p>
+                    <h3 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
+                      Vérin (Poussée / Tirée) & Débit
+                    </h3>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Oléohydraulique · F = P×S · P = P×Q/600
-                  </p>
-                  <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                    Vérin (Poussée / Tirée) & Débit
-                  </h3>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHydPressureBar('');
+                    setHydBoreMm('');
+                    setHydRodMm('');
+                    setHydFlowLpm('');
+                  }}
+                  className="min-h-[36px] px-3 rounded-full bg-[#F2F4F7] text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-slate-200/70"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Vider</span>
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
-                    Pression Service (bar)
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                    Pression (bar)
                   </span>
                   <input
                     type="number"
                     step="any"
                     value={hydPressureBar}
                     onChange={(e) => setHydPressureBar(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="180"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Ø Alésage D (mm)
                   </span>
                   <input
@@ -877,91 +1108,128 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     step="any"
                     value={hydBoreMm}
                     onChange={(e) => setHydBoreMm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="100"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
-                    Ø Tige Vérin d (mm)
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                    Ø Tige d (mm)
                   </span>
                   <input
                     type="number"
                     step="any"
                     value={hydRodMm}
                     onChange={(e) => setHydRodMm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="56"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
-                    Débit Pompe Q (L/min)
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
+                    Débit Q (L/min)
                   </span>
                   <input
                     type="number"
                     step="any"
                     value={hydFlowLpm}
                     onChange={(e) => setHydFlowLpm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="45"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
               {hydResult.ok ? (
-                <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-mono font-bold text-[#0E7490]">
-                      Vérin Ø{hydBoreMm}/{hydRodMm} mm @ {hydPressureBar} bar
+                <div className="pt-3 border-t border-slate-200/80 space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="text-[10.5px] font-mono font-bold text-[#0E7490] truncate min-w-0">
+                      Vérin Ø{hydBoreMm}/{hydRodMm || 0} mm @ {hydPressureBar} bar
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleShareCalcSummary(
-                          `Vérin Hydraulique Ø${hydBoreMm}/${hydRodMm} @ ${hydPressureBar} bar`,
-                          [
-                            `Force poussée = ${hydResult.pushForceKn} kN (${hydResult.pushForceTonnes} t)`,
-                            `Force tirée = ${hydResult.pullForceKn} kN (${hydResult.pullForceTonnes} t)`,
-                            `Vitesse sortie = ${hydResult.extendSpeedMmPerSec} mm/s | Rentrée = ${hydResult.retractSpeedMmPerSec} mm/s`,
-                            `Puissance hydraulique = ${hydResult.hydraulicPowerKw} kW`,
-                          ]
-                        )
-                      }
-                      className="min-h-[34px] px-3 rounded-full bg-cyan-50 text-[#0E7490] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>Partager</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSaveCalculationAsNote({
+                            title: `Vérin Ø${hydBoreMm}/${hydRodMm || 0} @ ${hydPressureBar} bar`,
+                            category: 'HYDRAULIQUE',
+                            taskContext: 'Dimensionnement & Tarage Vérin Hydraulique',
+                            lines: [
+                              `Force poussée = ${hydResult.pushForceKn} kN (${hydResult.pushForceTonnes} t)`,
+                              `Force tirée = ${hydResult.pullForceKn} kN (${hydResult.pullForceTonnes} t)`,
+                              `Vitesse sortie / rentrée = ${hydResult.extendSpeedMmPerSec} / ${hydResult.retractSpeedMmPerSec} mm/s`,
+                              `Puissance hydraulique = ${hydResult.hydraulicPowerKw} kW`,
+                            ],
+                            tags: ['HYDRAULIQUE', 'VERIN'],
+                            safetyWarning:
+                              'Décomprimer le circuit et poser cale mécanique avant intervention sur vérin.',
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span>Sauver</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareCalcSummary(
+                            `Vérin Hydraulique Ø${hydBoreMm}/${hydRodMm || 0} @ ${hydPressureBar} bar`,
+                            [
+                              `Force poussée = ${hydResult.pushForceKn} kN (${hydResult.pushForceTonnes} t)`,
+                              `Force tirée = ${hydResult.pullForceKn} kN (${hydResult.pullForceTonnes} t)`,
+                              `Vitesse sortie = ${hydResult.extendSpeedMmPerSec} mm/s | Rentrée = ${hydResult.retractSpeedMmPerSec} mm/s`,
+                              `Puissance hydraulique = ${hydResult.hydraulicPowerKw} kW`,
+                            ]
+                          )
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-cyan-50 text-[#0E7490] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Partager</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <div className="grid grid-cols-2 gap-2 min-w-0">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Force Poussée
                       </div>
-                      <div className="text-sm font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5">
-                        {hydResult.pushForceKn} kN ({hydResult.pushForceTonnes} t)
+                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5 truncate">
+                        {hydResult.pushForceKn} kN
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 tabular-nums truncate">
+                        ≈ {hydResult.pushForceTonnes} tonnes
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Force Tirée
                       </div>
-                      <div className="text-sm font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5">
-                        {hydResult.pullForceKn} kN ({hydResult.pullForceTonnes} t)
+                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5 truncate">
+                        {hydResult.pullForceKn} kN
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 tabular-nums truncate">
+                        ≈ {hydResult.pullForceTonnes} tonnes
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                        Vitesse (Sortie/Ret.)
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                        Vitesse Sortie / Ret.
                       </div>
-                      <div className="text-xs font-mono font-extrabold text-[#047857] tabular-nums mt-0.5">
-                        {hydResult.extendSpeedMmPerSec} / {hydResult.retractSpeedMmPerSec} mm/s
+                      <div className="text-sm font-mono font-extrabold text-[#047857] tabular-nums mt-0.5 truncate">
+                        {hydResult.extendSpeedMmPerSec} / {hydResult.retractSpeedMmPerSec}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 truncate">
+                        mm/s
                       </div>
                     </div>
-                    <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
                         Puissance Hyd.
                       </div>
-                      <div className="text-sm font-mono font-extrabold text-[#BE123C] tabular-nums mt-0.5">
+                      <div className="text-base font-mono font-extrabold text-[#BE123C] tabular-nums mt-0.5 truncate">
                         {hydResult.hydraulicPowerKw} kW
                       </div>
                     </div>
@@ -977,57 +1245,78 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
 
           {/* 4. TRANSMISSION & TORQUE CALCULATOR */}
           {activeCalc === 'transmission' && (
-            <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5">
-              <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4338CA] flex items-center justify-center shrink-0">
-                  <Cog className="w-4 h-4" />
+            <div
+              data-card="calc-transmission"
+              className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4338CA] flex items-center justify-center shrink-0">
+                    <Cog className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                      Cinématique · Poulies, Courroies, Pignons
+                    </p>
+                    <h3 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
+                      Rapport Réduction, Vitesse N2 & Couple
+                    </h3>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Cinématique · Poulies, Courroies, Pignons
-                  </p>
-                  <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                    Rapport Réduction, Vitesse N2 & Couple
-                  </h3>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrDriverRpm('');
+                    setTrDriverDiaMm('');
+                    setTrDrivenDiaMm('');
+                    setTrPowerKw('');
+                  }}
+                  className="min-h-[36px] px-3 rounded-full bg-[#F2F4F7] text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-slate-200/70"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Vider</span>
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Vitesse N1 (tr/min)
                   </span>
                   <input
                     type="number"
                     value={trDriverRpm}
                     onChange={(e) => setTrDriverRpm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="1450"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Ø Menant D1 (mm)
                   </span>
                   <input
                     type="number"
                     value={trDriverDiaMm}
                     onChange={(e) => setTrDriverDiaMm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="125"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Ø Mené D2 (mm)
                   </span>
                   <input
                     type="number"
                     value={trDrivenDiaMm}
                     onChange={(e) => setTrDrivenDiaMm(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="315"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700 truncate">
                     Puissance P (kW)
                   </span>
                   <input
@@ -1035,45 +1324,103 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     step="any"
                     value={trPowerKw}
                     onChange={(e) => setTrPowerKw(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="7.5"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
-              {trResult.ok && (
-                <div className="pt-3 border-t border-slate-200/80 grid grid-cols-2 gap-2">
-                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Vitesse Sortie N2
-                    </div>
-                    <div className="text-sm font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5">
-                      {trResult.drivenRpm} tr/min (i={trResult.ratio})
+              {trResult.ok ? (
+                <div className="pt-3 border-t border-slate-200/80 space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="text-[10.5px] font-mono font-bold text-[#4338CA] truncate min-w-0">
+                      Rapport i = {trResult.ratio} · N1={trDriverRpm} tr/min
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSaveCalculationAsNote({
+                            title: `Transmission D1=${trDriverDiaMm} / D2=${trDrivenDiaMm} mm (i=${trResult.ratio})`,
+                            category: 'MECANIQUE',
+                            taskContext: 'Réglage Poulies, Courroies & Couple',
+                            lines: [
+                              `Vitesse entrée N1 = ${trDriverRpm} tr/min → Sortie N2 = ${trResult.drivenRpm} tr/min (rapport i=${trResult.ratio})`,
+                              `Vitesse linéaire courroie = ${trResult.beltLinearSpeedMps} m/s`,
+                              `Couple moteur C1 = ${trResult.driverTorqueNm} N·m`,
+                              `Couple récepteur C2 = ${trResult.drivenTorqueNm} N·m`,
+                            ],
+                            tags: ['TRANSMISSION', 'COURROIE', 'COUPLE'],
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span>Sauver</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareCalcSummary(
+                            `Transmission Poulies Ø${trDriverDiaMm}/${trDrivenDiaMm} mm`,
+                            [
+                              `Rapport i = ${trResult.ratio}`,
+                              `Vitesse sortie N2 = ${trResult.drivenRpm} tr/min`,
+                              `Vitesse linéaire courroie = ${trResult.beltLinearSpeedMps} m/s`,
+                              `Couple moteur C1 = ${trResult.driverTorqueNm} N·m`,
+                              `Couple sortie C2 = ${trResult.drivenTorqueNm} N·m`,
+                            ]
+                          )
+                        }
+                        className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Partager</span>
+                      </button>
                     </div>
                   </div>
-                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Vitesse Courroie
+
+                  <div className="grid grid-cols-2 gap-2 min-w-0">
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                        Vitesse Sortie N2
+                      </div>
+                      <div className="text-base font-mono font-extrabold text-[#B45309] tabular-nums mt-0.5 truncate">
+                        {trResult.drivenRpm} tr/min
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 tabular-nums truncate">
+                        rapport i = {trResult.ratio}
+                      </div>
                     </div>
-                    <div className="text-sm font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5">
-                      {trResult.beltLinearSpeedMps} m/s
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                        Vitesse Courroie
+                      </div>
+                      <div className="text-base font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5 truncate">
+                        {trResult.beltLinearSpeedMps} m/s
+                      </div>
+                    </div>
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                        Couple Moteur C1
+                      </div>
+                      <div className="text-base font-mono font-extrabold text-[#047857] tabular-nums mt-0.5 truncate">
+                        {trResult.driverTorqueNm} N·m
+                      </div>
+                    </div>
+                    <div className="min-w-0 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                        Couple Sortie C2
+                      </div>
+                      <div className="text-base font-mono font-extrabold text-[#BE123C] tabular-nums mt-0.5 truncate">
+                        {trResult.drivenTorqueNm} N·m
+                      </div>
                     </div>
                   </div>
-                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Couple Moteur C1
-                    </div>
-                    <div className="text-sm font-mono font-extrabold text-[#047857] tabular-nums mt-0.5">
-                      {trResult.driverTorqueNm} N·m
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Couple Sortie C2
-                    </div>
-                    <div className="text-sm font-mono font-extrabold text-[#BE123C] tabular-nums mt-0.5">
-                      {trResult.drivenTorqueNm} N·m
-                    </div>
-                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-rose-50/80 border border-rose-200 text-xs text-[#BE123C] font-semibold">
+                  {trResult.error}
                 </div>
               )}
             </div>
@@ -1081,23 +1428,36 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
 
           {/* 5. INDUSTRIAL UNIT CONVERTER */}
           {activeCalc === 'units' && (
-            <div className="bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5">
-              <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
-                  <Wrench className="w-4 h-4" />
+            <div
+              data-card="calc-units"
+              className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[26px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)] space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
+                    <Wrench className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                      Conversion Rapide SI / Impérial
+                    </p>
+                    <h3 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
+                      Pression, Puissance, Couple & Température
+                    </h3>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Conversion Rapide SI / Impérial
-                  </p>
-                  <h3 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                    Pression, Puissance, Couple & Température
-                  </h3>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnitValue('')}
+                  className="min-h-[36px] px-3 rounded-full bg-[#F2F4F7] text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-slate-200/70"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Vider</span>
+                </button>
               </div>
 
-              <div className="space-y-2.5">
-                <div>
+              <div className="space-y-2.5 min-w-0">
+                <div className="min-w-0">
                   <span className="block text-[11px] font-semibold text-slate-700 mb-1">
                     Type de conversion
                   </span>
@@ -1111,8 +1471,8 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   />
                 </div>
 
-                <label className="block">
-                  <span className="text-[11px] font-semibold text-slate-700">
+                <label className="block min-w-0">
+                  <span className="block text-[11px] font-semibold text-slate-700">
                     Valeur à convertir
                   </span>
                   <input
@@ -1120,23 +1480,59 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     step="any"
                     value={unitValue}
                     onChange={(e) => setUnitValue(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    placeholder="160"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] font-mono text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-mono font-semibold text-slate-500">
-                    {unitResult.formula}
+              <div className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 space-y-2 min-w-0">
+                <div className="flex items-baseline justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-mono font-semibold text-slate-500 truncate">
+                      {unitResult.formula}
+                    </div>
+                    <div className="text-lg font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5 truncate">
+                      {unitResult.outputValue} {unitResult.outputUnit}
+                    </div>
                   </div>
-                  <div className="text-lg font-mono font-extrabold text-[#0369A1] tabular-nums mt-0.5">
-                    {unitResult.outputValue} {unitResult.outputUnit}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSaveCalculationAsNote({
+                          title: `Conversion ${unitValue || 0} → ${unitResult.outputValue} ${unitResult.outputUnit}`,
+                          category: 'METHODE',
+                          taskContext: 'Conversion Unités SI / Impérial',
+                          lines: [
+                            `Entrée : ${unitValue || 0}`,
+                            `Résultat : ${unitResult.outputValue} ${unitResult.outputUnit}`,
+                            `Formule : ${unitResult.formula}`,
+                          ],
+                          tags: ['CONVERSION', 'SI'],
+                        })
+                      }
+                      className="min-h-[34px] px-3 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span>Sauver</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleShareCalcSummary('Conversion Unités Industrielles', [
+                          `Entrée : ${unitValue || 0}`,
+                          `Résultat : ${unitResult.outputValue} ${unitResult.outputUnit}`,
+                          `Formule : ${unitResult.formula}`,
+                        ])
+                      }
+                      className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Partager</span>
+                    </button>
                   </div>
                 </div>
-                <span className="text-xs font-mono font-bold text-slate-600 tabular-nums shrink-0">
-                  {unitValue || 0} → {unitResult.outputValue} {unitResult.outputUnit}
-                </span>
               </div>
             </div>
           )}
@@ -1145,7 +1541,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
         /* =====================================================================
          * PART 2: CARNET DE SAVOIR-FAIRE (TASK-CENTRIC FIELD LESSONS)
          * ===================================================================== */
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 min-w-0">
           {filteredNotes.length === 0 ? (
             <div className="bg-white/95 border border-slate-900/[0.06] rounded-[24px] p-7 text-center space-y-3">
               <BookOpen className="w-7 h-7 text-slate-400 mx-auto" />
@@ -1167,23 +1563,34 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
               return (
                 <article
                   key={note.id}
-                  className="bg-white/95 border border-sky-900/[0.08] rounded-[24px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.10),0_1px_2px_rgba(15,23,42,0.04)] space-y-2.5"
+                  data-card="knowledge-note"
+                  className="min-w-0 overflow-hidden bg-white/95 border border-sky-900/[0.08] rounded-[24px] p-4 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.10),0_1px_2px_rgba(15,23,42,0.04)] space-y-2.5"
                 >
                   {/* Unboxed quiet metadata header + pin action */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] min-w-0">
                         <span className={`font-extrabold uppercase tracking-wider ${meta.textClass}`}>
                           {meta.label}
                         </span>
+                        {note.linkedMachineCode && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-400">
+                              ·
+                            </span>
+                            <span className="font-mono font-bold text-[#0369A1]">
+                              {note.linkedMachineCode}
+                            </span>
+                          </>
+                        )}
                         <span aria-hidden="true" className="text-slate-400">
                           ·
                         </span>
-                        <span className="font-semibold text-slate-500 truncate">
+                        <span className="font-semibold text-slate-500 truncate max-w-full">
                           {note.taskContext || note.summary || 'Procédure terrain'}
                         </span>
                       </div>
-                      <h4 className="text-[14.5px] font-extrabold text-slate-900 leading-snug">
+                      <h4 className="text-[14.5px] font-extrabold text-slate-900 leading-snug break-words">
                         {note.title}
                       </h4>
                     </div>
@@ -1203,13 +1610,13 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   </div>
 
                   {note.safetyWarning && (
-                    <div className="p-2.5 rounded-2xl bg-rose-50/80 border border-rose-200 flex items-start gap-2 text-[#BE123C] text-[11px] font-bold">
+                    <div className="p-2.5 rounded-2xl bg-rose-50/80 border border-rose-200 flex items-start gap-2 text-[#BE123C] text-[11px] font-bold min-w-0">
                       <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{note.safetyWarning}</span>
+                      <span className="break-words min-w-0">{note.safetyWarning}</span>
                     </div>
                   )}
 
-                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+                  <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 text-xs text-slate-800 whitespace-pre-line leading-relaxed break-words">
                     {note.content}
                   </div>
 
@@ -1219,17 +1626,28 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     </div>
                   )}
 
-                  <div className="pt-2 border-t border-slate-900/[0.06] flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-semibold text-slate-500 truncate">
+                  <div className="pt-2 border-t border-slate-900/[0.06] flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="text-[10.5px] font-semibold text-slate-500 truncate min-w-0 flex-1">
                       {note.authorName || note.author || formatTechnicianSignature(profile)}
                     </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onBroadcastTechNote && (
+                        <button
+                          type="button"
+                          onClick={() => handleBroadcastNoteLive(note)}
+                          disabled={broadcastingNoteId === note.id}
+                          className="min-h-[34px] px-2.5 rounded-full bg-emerald-50 text-[#047857] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <Radio className="w-3.5 h-3.5 shrink-0" />
+                          <span>{broadcastingNoteId === note.id ? '...' : 'Réseau'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleShareNoteWithColleague(note)}
-                        className="min-h-[34px] px-3 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[34px] px-2.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Share2 className="w-3.5 h-3.5" />
+                        <Share2 className="w-3.5 h-3.5 shrink-0" />
                         <span>Partager</span>
                       </button>
                       <button
@@ -1285,12 +1703,10 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   id="tech-note-sheet-title"
                   className="text-[15px] font-extrabold text-slate-900 truncate"
                 >
-                  {editingNote
-                    ? 'Modifier la leçon terrain'
-                    : 'Nouvelle leçon / méthode'}
+                  {editingNote ? 'Modifier la leçon terrain' : 'Nouvelle leçon / méthode'}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Savoir-faire métier hors machine unique
+                  Savoir-faire métier & procédures terrain
                 </p>
               </div>
               <button
@@ -1304,7 +1720,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
             </div>
 
             <div className="p-4 space-y-3 overflow-y-auto flex-1">
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-semibold text-slate-700">
                   Titre de la leçon / procédure *
                 </span>
@@ -1314,12 +1730,12 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
                   placeholder="Ex: Diagnostic dérive variateur ABB ACS580"
-                  className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                  className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-sm font-bold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                 />
               </label>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                <div className="min-w-0">
                   <span className="block text-[11px] font-semibold text-slate-700 mb-1">
                     Domaine
                   </span>
@@ -1333,7 +1749,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   />
                 </div>
 
-                <label className="block">
+                <label className="block min-w-0">
                   <span className="text-[11px] font-semibold text-slate-700">
                     Contexte / Tâche
                   </span>
@@ -1342,12 +1758,26 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                     value={draftTaskContext}
                     onChange={(e) => setDraftTaskContext(e.target.value)}
                     placeholder="Ex: Roulement / VFD"
-                    className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs font-semibold text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                    className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs font-semibold text-slate-900 focus:border-[#0284C7] focus:outline-none"
                   />
                 </label>
               </div>
 
-              <label className="block">
+              <div className="min-w-0">
+                <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Machine concernée (optionnel)
+                </span>
+                <OneUISelect
+                  value={draftLinkedMachineCode}
+                  options={machineSelectOptions}
+                  onChange={setDraftLinkedMachineCode}
+                  ariaLabel="Machine concernée"
+                  sheetTitle="Machine associée à la leçon"
+                  variant="field"
+                />
+              </div>
+
+              <label className="block min-w-0">
                 <span className="text-[11px] font-semibold text-slate-700">
                   Étapes, mesures & savoir-faire *
                 </span>
@@ -1357,11 +1787,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
                   placeholder="1) Consigner et vérifier VAT&#10;2) Mesurer valeurs cibles..."
-                  className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                  className="mt-1 w-full min-w-0 box-border px-3.5 py-2.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs text-slate-900 focus:border-[#0284C7] focus:outline-none"
                 />
               </label>
 
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-semibold text-[#BE123C]">
                   Avertissement Sécurité / LOTO (optionnel)
                 </span>
@@ -1370,11 +1800,11 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   value={draftSafetyWarning}
                   onChange={(e) => setDraftSafetyWarning(e.target.value)}
                   placeholder="Ex: Attendre 5 min décharge bus DC avant ouverture"
-                  className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-rose-200 bg-rose-50/50 text-xs font-semibold text-slate-900 focus:border-[#BE123C] focus:outline-none"
+                  className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3.5 rounded-xl border border-rose-200 bg-rose-50/50 text-xs font-semibold text-slate-900 focus:border-[#BE123C] focus:outline-none"
                 />
               </label>
 
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="text-[11px] font-semibold text-slate-700">
                   Mots-clés (séparés par virgule)
                 </span>
@@ -1383,7 +1813,7 @@ export const TechnicianToolboxView: React.FC<TechnicianToolboxViewProps> = ({
                   value={draftTagsText}
                   onChange={(e) => setDraftTagsText(e.target.value)}
                   placeholder="Ex: LOTO, Megger, SKF, 400V"
-                  className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs text-slate-900 focus:border-[#0284C7] focus:outline-none"
+                  className="mt-1 w-full min-w-0 box-border min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] text-xs text-slate-900 focus:border-[#0284C7] focus:outline-none"
                 />
               </label>
             </div>

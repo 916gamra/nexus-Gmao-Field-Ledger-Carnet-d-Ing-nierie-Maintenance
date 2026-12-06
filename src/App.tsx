@@ -27,6 +27,7 @@ import {
   saveCorrectiveCatalogState,
 } from './domain/correctiveCatalogLogic';
 import { formatTechnicianSignature } from './domain/profileAndZonesLogic';
+import { buildPeerSyncPacket } from './domain/peerSyncProtocol';
 import { useOnlineStatus, usePWAInstall } from './pwa/usePWAInstall';
 import { useLedgerStore } from './hooks/useLedgerStore';
 import { useThemeMode } from './hooks/useThemeMode';
@@ -143,6 +144,13 @@ export default function App() {
     uploadMachinePdfDocument,
     removeMachinePdfDocument,
     importPeerPacket,
+    peerSyncSnapshot,
+    peerInbox,
+    lastIncomingPeerEvent,
+    broadcastPeerPacket,
+    pingAndPullPeerChannel,
+    mergeReceivedInboxPacket,
+    clearPeerInbox,
     importExcelBatch,
     importData,
     restoreSeedData,
@@ -719,6 +727,26 @@ export default function App() {
     }
   }, [handleOpenMachineDossier, handleOpenNewWizard, isLoaded, machines]);
 
+  // Surface live peer-to-peer packets received over WebSocket / BroadcastChannel
+  const lastHandledPeerEventIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!lastIncomingPeerEvent) return;
+    const pkt = lastIncomingPeerEvent.packet;
+    if (lastHandledPeerEventIdRef.current === pkt.packetId) return;
+    lastHandledPeerEventIdRef.current = pkt.packetId;
+
+    const packetLabel = pkt.title || pkt.message || pkt.kind;
+    triggerHaptic(pkt.urgency === 'CRITICAL' ? 'warning' : 'light');
+    const prefix = lastIncomingPeerEvent.merged ? 'Sync LAN auto' : 'Paquet reçu';
+    showToast(`${prefix} · ${pkt.senderName} : ${packetLabel}`);
+    pushSystemMessage(
+      `${prefix} (${pkt.senderName})`,
+      packetLabel,
+      pkt.urgency === 'CRITICAL' ? 'warning' : 'info',
+      'SYNC LAN'
+    );
+  }, [lastIncomingPeerEvent, pushSystemMessage, showToast]);
+
   const handleRestoreSeed = useCallback(async () => {
     await restoreSeedData();
     resetFilters();
@@ -931,7 +959,7 @@ export default function App() {
   return (
     <div className="min-h-dvh w-full bg-[#E5EAF2] text-[#0F172A] theme-transition flex justify-center">
       {/* STRICT LOCKED MOBILE PHONE SHELL (max-w-[430px] everywhere) */}
-      <div className="w-full max-w-[430px] min-h-dvh flex flex-col bg-[#F2F4F7] shadow-[0_0_60px_-15px_rgba(15,23,42,0.22)] relative">
+      <div className="w-full max-w-[430px] min-h-dvh flex flex-col overflow-x-clip bg-[#F2F4F7] shadow-[0_0_60px_-15px_rgba(15,23,42,0.22)] relative">
         {showSplash && (
           <SplashScreen
             bootState={bootState}
@@ -1314,6 +1342,7 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.22 }}
+                  className="min-w-0"
                 >
                   <TechnicianToolboxView
                     techNotes={techNotes}
@@ -1321,6 +1350,17 @@ export default function App() {
                     profile={profile}
                     onSaveTechNote={saveTechNote}
                     onDeleteTechNote={deleteTechNote}
+                    onBroadcastTechNote={async (note) => {
+                      const packet = buildPeerSyncPacket({
+                        profile,
+                        kind: 'TECH_NOTE_SHARE',
+                        title: `Savoir-Faire : ${note.title}`,
+                        message: note.taskContext || note.summary || note.content.slice(0, 140),
+                        urgency: note.safetyWarning ? 'WARNING' : 'INFO',
+                        techNotes: [note],
+                      });
+                      return broadcastPeerPacket(packet);
+                    }}
                     onNotify={showToast}
                   />
                 </motion.div>
@@ -1333,10 +1373,13 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.22 }}
+                  className="min-w-0"
                 >
                   <TechnicianProfileAdminView
                     profile={profile}
                     localSyncConfig={localSyncConfig}
+                    peerSyncSnapshot={peerSyncSnapshot}
+                    peerInbox={peerInbox}
                     workLogs={workLogs}
                     zones={zones}
                     machines={machines}
@@ -1348,6 +1391,10 @@ export default function App() {
                     onAddWorkShiftLog={addWorkShiftLog}
                     onDeleteWorkShiftLog={deleteWorkShiftLog}
                     onImportPeerPacket={importPeerPacket}
+                    onBroadcastPeerPacket={broadcastPeerPacket}
+                    onPingAndPullChannel={pingAndPullPeerChannel}
+                    onMergeInboxPacket={mergeReceivedInboxPacket}
+                    onClearInbox={clearPeerInbox}
                     onRequestPersistentStorage={refreshStorageDiagnostics}
                     onNotify={showToast}
                   />

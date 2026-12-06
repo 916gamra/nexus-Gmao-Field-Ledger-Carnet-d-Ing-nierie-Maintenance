@@ -14,6 +14,7 @@ import {
   PeerSyncPacket,
   PlantZone,
   PmStrategyType,
+  ReceivedPeerInboxItem,
   SparePartCatalogueItem,
   SparePartDomainPrefix,
   TechKnowledgeNote,
@@ -56,6 +57,8 @@ import {
   StorageBackendType,
 } from '../storage/db';
 import { inspectPdfArrayBuffer } from '../utils/documentEngine';
+import { PeerNetworkClient, PeerSyncSnapshot } from '../platform/peerNetworkClient';
+import { normalizeSyncChannelCode } from '../domain/peerSyncProtocol';
 
 export function useLedgerStore() {
   const [rawMachines, setRawMachines] = useState<Machine[]>(SEED_MACHINES);
@@ -82,6 +85,23 @@ export function useLedgerStore() {
   });
   const [isLoaded, setIsLoaded] = useState(false);
   const [bootState, setBootState] = useState<BootPipelineState>(createInitialBootState);
+  const [peerSyncSnapshot, setPeerSyncSnapshot] = useState<PeerSyncSnapshot>({
+    status: 'connecting',
+    roomCode: DEFAULT_LOCAL_SYNC_CONFIG.syncChannelCode,
+    pinProtected: false,
+    latencyMs: null,
+    livePeers: [],
+    lanUrls: [],
+    latestServerSeq: 0,
+    outboxCount: 0,
+    lastSyncIso: null,
+    lastError: null,
+  });
+  const [peerInbox, setPeerInbox] = useState<ReceivedPeerInboxItem[]>([]);
+  const [lastIncomingPeerEvent, setLastIncomingPeerEvent] = useState<ReceivedPeerInboxItem | null>(
+    null
+  );
+  const peerClientRef = useRef<PeerNetworkClient | null>(null);
 
   // Every machine is enriched with its IEC 81346 3-System BOM tree, inherited PM plans, and Reverse-Engineered CM failure history
   const machines = useMemo(
@@ -225,6 +245,18 @@ export function useLedgerStore() {
         return { ...next, detail: formatBootStageDetail('COGNITION_SYNC', next) };
       });
 
+      // Check URL ?syncRoom=... deep-link override for instant colleague pairing
+      let effectiveSyncConfig = data.localSyncConfig;
+      if (typeof window !== 'undefined') {
+        const roomParam = new URLSearchParams(window.location.search).get('syncRoom');
+        if (roomParam && roomParam.trim()) {
+          effectiveSyncConfig = {
+            ...effectiveSyncConfig,
+            syncChannelCode: normalizeSyncChannelCode(roomParam),
+          };
+        }
+      }
+
       // Hydrate live React store immediately with real verified data
       setRawMachines(enrichedMachines);
       setRecords(data.records);
@@ -234,7 +266,7 @@ export function useLedgerStore() {
       setTechNotes(data.techNotes);
       setWorkLogs(data.workLogs);
       setProfile(data.profile);
-      setLocalSyncConfig(data.localSyncConfig);
+      setLocalSyncConfig(effectiveSyncConfig);
       setDocumentsMeta(data.documentsMeta);
       setStorageBackend(data.backend);
       setStorageDiagnostics(diag);
@@ -955,6 +987,103 @@ export function useLedgerStore() {
     [syncData]
   );
 
+  const importPeerPacketRef = useRef(importPeerPacket);
+  importPeerPacketRef.current = importPeerPacket;
+
+  // Start real-time PeerNetworkClient (WebSocket + BroadcastChannel + Offline Outbox) once IndexedDB is loaded
+  useEffect(() => {
+    if (!isLoaded) return;
+    if (peerClientRef.current) return;
+
+    const client = new PeerNetworkClient({
+      profile: profileRef.current,
+      syncConfig: localSyncConfigRef.current,
+      onStateChange: (next) => {
+        if (!mountedRef.current) return;
+        setPeerSyncSnapshot(next);
+      },
+      onPacketReceived: (packet, meta) => {
+        if (!mountedRef.current) return;
+        const shouldAutoMerge =
+          localSyncConfigRef.current.autoMergeIncomingPackets !== false;
+        const item: ReceivedPeerInboxItem = {
+          packet,
+          receivedAtIso: new Date().toISOString(),
+          transport: meta.transport,
+          serverSeq: meta.serverSeq,
+          merged: shouldAutoMerge,
+        };
+        setPeerInbox((prev) => {
+          if (prev.some((p) => p.packet.packetId === packet.packetId)) return prev;
+          return [item, ...prev].slice(0, 30);
+        });
+        setLastIncomingPeerEvent(item);
+        if (shouldAutoMerge) {
+          void importPeerPacketRef.current(packet);
+        }
+      },
+    });
+
+    peerClientRef.current = client;
+    setPeerSyncSnapshot(client.getSnapshot());
+    client.start();
+
+    return () => {
+      client.destroy();
+      peerClientRef.current = null;
+    };
+  }, [isLoaded]);
+
+  // Keep PeerNetworkClient synchronized when technician profile or sync channel changes
+  useEffect(() => {
+    if (peerClientRef.current) {
+      peerClientRef.current.updateCredentials(profile, localSyncConfig);
+    }
+  }, [profile, localSyncConfig]);
+
+  const broadcastPeerPacket = useCallback(
+    async (packet: PeerSyncPacket, targetDeviceId?: string) => {
+      if (!peerClientRef.current) {
+        return {
+          sentLive: false,
+          queuedOffline: false,
+          deliveredCount: 0,
+          method: 'queued' as const,
+          error: 'Client réseau en cours d’initialisation.',
+        };
+      }
+      return peerClientRef.current.sendPacket(packet, targetDeviceId);
+    },
+    []
+  );
+
+  const pingAndPullPeerChannel = useCallback(async () => {
+    if (!peerClientRef.current) {
+      return { ok: false, latencyMs: null, error: 'Client non prêt.' };
+    }
+    return peerClientRef.current.pingAndPullNow();
+  }, []);
+
+  const mergeReceivedInboxPacket = useCallback(async (packetId: string) => {
+    let targetPacket: PeerSyncPacket | null = null;
+    setPeerInbox((prev) =>
+      prev.map((item) => {
+        if (item.packet.packetId === packetId) {
+          targetPacket = item.packet;
+          return { ...item, merged: true };
+        }
+        return item;
+      })
+    );
+    if (targetPacket) {
+      await importPeerPacketRef.current(targetPacket);
+    }
+  }, []);
+
+  const clearPeerInbox = useCallback(() => {
+    setPeerInbox([]);
+  }, []);
+
   const importExcelBatch = useCallback(
     async (batch: {
       machines: Machine[];
@@ -1316,6 +1445,13 @@ export function useLedgerStore() {
     uploadMachinePdfDocument,
     removeMachinePdfDocument,
     importPeerPacket,
+    peerSyncSnapshot,
+    peerInbox,
+    lastIncomingPeerEvent,
+    broadcastPeerPacket,
+    pingAndPullPeerChannel,
+    mergeReceivedInboxPacket,
+    clearPeerInbox,
     importExcelBatch,
     installAssemblyTemplate,
     addSparePartToCatalogue,

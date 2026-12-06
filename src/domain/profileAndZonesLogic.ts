@@ -81,22 +81,15 @@ export const DEFAULT_TECHNICIAN_PROFILE: TechnicianProfile = {
 
 export const DEFAULT_LOCAL_SYNC_CONFIG: LocalPeerSyncConfig = {
   id: 'local_sync_config',
-  mode: 'OFFLINE_ONLY',
+  mode: 'LAN_WIFI_HTTP',
+  syncChannelCode: 'CIOB-ATELIER-01',
+  syncChannelPin: '',
+  autoMergeIncomingPackets: true,
   lanHostIp: '192.168.1.50',
-  lanPort: 8080,
-  ftpSubPath: '/gmao_sync/packets',
-  autoSyncOnWifi: false,
-  trustedPeers: [
-    {
-      id: 'peer_colleague_01',
-      deviceId: 'GMAO-NODE-B02',
-      alias: 'Terminal Équipe B — Karim',
-      technicianName: 'Karim — Technicien Électromécanicien',
-      role: 'Technicien Équipe B',
-      ipAddress: '192.168.1.52',
-      lastSeenIso: '2026-11-11T14:00:00.000Z',
-    },
-  ],
+  lanPort: 3000,
+  ftpSubPath: '/ws/peer-sync',
+  autoSyncOnWifi: true,
+  trustedPeers: [],
   updatedAt: '2026-11-11T08:00:00.000Z',
 };
 

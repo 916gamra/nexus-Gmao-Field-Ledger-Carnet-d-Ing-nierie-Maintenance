@@ -410,19 +410,34 @@ export interface TrustedPeerNode {
   deviceId: string;
   alias: string;
   technicianName: string;
+  employeeId?: string;
   role: string;
+  zoneCode?: string;
   ipAddress: string;
   localIp?: string;
+  isSelf?: boolean;
+  connectedAt?: string;
   lastSeenAt?: string;
   lastSeenIso?: string;
+}
+
+export interface ReceivedPeerInboxItem {
+  packet: PeerSyncPacket;
+  receivedAtIso: string;
+  transport: 'websocket' | 'broadcast' | 'http' | 'file';
+  serverSeq?: number;
+  merged: boolean;
 }
 
 export interface LocalPeerSyncConfig {
   id: 'local_sync_config';
   mode: LocalSyncTransportMode;
-  lanHostIp: string; // LAN IP only (e.g. 192.168.1.50 — never external cloud)
-  lanPort: number; // e.g., 8080 or 2121
-  ftpSubPath: string; // e.g., '/gmao_sync/'
+  syncChannelCode: string; // Real workshop channel/room code for live WebSocket + HTTP sync
+  syncChannelPin?: string; // Optional shared workshop PIN for channel access
+  autoMergeIncomingPackets?: boolean;
+  lanHostIp: string; // Optional direct LAN host IP metadata
+  lanPort: number;
+  ftpSubPath: string;
   autoSyncOnWifi: boolean;
   localHostIp?: string;
   port?: number;
@@ -449,6 +464,7 @@ export interface TechKnowledgeNote {
   id: string;
   title: string;
   category: TechNoteCategory;
+  linkedMachineCode?: string;
   summary?: string;
   taskContext?: string;
   safetyWarning?: string;

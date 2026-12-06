@@ -366,6 +366,13 @@ function normalizeLocalSyncConfig(raw: unknown): LocalPeerSyncConfig {
     (typeof src.ftpSubPath === 'string' && src.ftpSubPath.trim()) ||
     (typeof src.ftpRootPath === 'string' && src.ftpRootPath.trim()) ||
     DEFAULT_LOCAL_SYNC_CONFIG.ftpSubPath;
+  const resolvedChannel =
+    typeof src.syncChannelCode === 'string' && src.syncChannelCode.trim()
+      ? src.syncChannelCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 32)
+      : DEFAULT_LOCAL_SYNC_CONFIG.syncChannelCode;
+  const cleanedPeers = Array.isArray(src.trustedPeers)
+    ? src.trustedPeers.filter((p) => p && p.id !== 'peer_colleague_01')
+    : [];
 
   return {
     ...DEFAULT_LOCAL_SYNC_CONFIG,
@@ -375,6 +382,12 @@ function normalizeLocalSyncConfig(raw: unknown): LocalPeerSyncConfig {
       src.mode === 'OFFLINE_ONLY' || src.mode === 'LAN_WIFI_HTTP' || src.mode === 'LAN_FTP_LOCAL'
         ? src.mode
         : DEFAULT_LOCAL_SYNC_CONFIG.mode,
+    syncChannelCode: resolvedChannel,
+    syncChannelPin: typeof src.syncChannelPin === 'string' ? src.syncChannelPin : '',
+    autoMergeIncomingPackets:
+      typeof src.autoMergeIncomingPackets === 'boolean'
+        ? src.autoMergeIncomingPackets
+        : true,
     lanHostIp: resolvedIp,
     lanPort: resolvedPort,
     ftpSubPath: resolvedSubPath,
@@ -382,9 +395,7 @@ function normalizeLocalSyncConfig(raw: unknown): LocalPeerSyncConfig {
       typeof src.autoSyncOnWifi === 'boolean'
         ? src.autoSyncOnWifi
         : Boolean(src.autoBroadcastAlertsOnLan ?? DEFAULT_LOCAL_SYNC_CONFIG.autoSyncOnWifi),
-    trustedPeers: Array.isArray(src.trustedPeers)
-      ? src.trustedPeers
-      : [...DEFAULT_LOCAL_SYNC_CONFIG.trustedPeers],
+    trustedPeers: cleanedPeers,
   };
 }
 
