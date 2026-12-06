@@ -344,6 +344,9 @@ async function startServer() {
     });
   });
 
+  const httpServer = http.createServer(app);
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
+
   if (IS_PRODUCTION) {
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
@@ -362,13 +365,21 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: hmrDisabled ? false : true,
+        ws: {
+          server: httpServer,
+          path: '/vite-hmr',
+        },
+        watch: hmrDisabled ? null : {},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  const httpServer = http.createServer(app);
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_PACKET_BYTES,
@@ -377,13 +388,25 @@ async function startServer() {
   httpServer.on('upgrade', (req, socket, head) => {
     try {
       const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-      if (reqUrl.pathname !== '/ws/peer-sync') {
-        socket.destroy();
+      if (reqUrl.pathname === '/ws/peer-sync') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
         return;
       }
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
-      });
+
+      // Let Vite handle its own WebSocket upgrades on /vite-hmr (vite-hmr / vite-ping)
+      const wsProtocol = req.headers['sec-websocket-protocol'];
+      if (
+        !IS_PRODUCTION &&
+        (reqUrl.pathname === '/vite-hmr' ||
+          wsProtocol === 'vite-hmr' ||
+          wsProtocol === 'vite-ping')
+      ) {
+        return;
+      }
+
+      socket.destroy();
     } catch {
       socket.destroy();
     }

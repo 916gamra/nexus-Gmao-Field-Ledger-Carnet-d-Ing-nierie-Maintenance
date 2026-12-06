@@ -1041,13 +1041,19 @@ test('navigationLogic maps every ActiveTab to the new 5-slot BottomNav, 4-Catalo
     assert.equal(found.group, 'catalog');
   }
 
-  // Secondary catalog screens highlight the catalogs slot; preventive has its own dedicated BottomNav slot
+  // Secondary catalog & utility screens in the Bottom Sheet highlight the catalogs slot; preventive has its own dedicated BottomNav slot
   assert.equal(isCatalogSheetTab('components'), true);
   assert.equal(isCatalogSheetTab('spares'), true);
   assert.equal(isCatalogSheetTab('corrective_catalog'), true);
+  assert.equal(isCatalogSheetTab('toolbox'), true);
+  assert.equal(isCatalogSheetTab('profile'), true);
+  assert.equal(isCatalogSheetTab('backup'), true);
   assert.equal(getActiveBottomNavSlot('components'), 'catalogs');
   assert.equal(getActiveBottomNavSlot('spares'), 'catalogs');
   assert.equal(getActiveBottomNavSlot('corrective_catalog'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('toolbox'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('profile'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('backup'), 'catalogs');
   assert.equal(getActiveBottomNavSlot('preventive'), 'preventive');
 
   // Core tabs map 1:1 to bottom slots
@@ -1055,11 +1061,8 @@ test('navigationLogic maps every ActiveTab to the new 5-slot BottomNav, 4-Catalo
   assert.equal(getActiveBottomNavSlot('journal'), 'journal');
   assert.equal(getActiveBottomNavSlot('machines'), 'machines');
 
-  // System pages (toolbox, profile, stats, backup) belong strictly to system group
-  assert.equal(isCatalogSheetTab('toolbox'), false);
-  assert.equal(isCatalogSheetTab('profile'), false);
+  // System pages (toolbox, profile, stats, backup) belong strictly to system group, while stats remains the isolated Top Bar view
   assert.equal(isCatalogSheetTab('stats'), false);
-  assert.equal(isCatalogSheetTab('backup'), false);
   assert.equal(getModuleDescriptor('toolbox').group, 'system');
   assert.equal(getModuleDescriptor('profile').group, 'system');
   assert.equal(getModuleDescriptor('stats').group, 'system');

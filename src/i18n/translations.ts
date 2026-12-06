@@ -35,6 +35,8 @@ export interface TranslationDictionary {
   // Catalog Sheet
   sheetCatalogTitle: string;
   sheetCatalogSubtitle: string;
+  sheetSectionCatalogs: string;
+  sheetSectionUtilities: string;
   catComponents: string;
   catComponentsSub: string;
   catSpares: string;
@@ -47,6 +49,8 @@ export interface TranslationDictionary {
   catToolboxSub: string;
   catProfile: string;
   catProfileSub: string;
+  catBackup: string;
+  catBackupSub: string;
   // Dashboard Field Cockpit
   cockpitOverduePm: string;
   cockpitOpenHolds: string;
@@ -150,8 +154,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     titleProfile: 'Profil Tech & Poste Admin',
     titleStats: 'Statistiques & Fiabilité',
     titleBackup: 'Données, Excel & PDF',
-    sheetCatalogTitle: 'Catalogues & Outils Techniques',
-    sheetCatalogSubtitle: 'Composants · Pièces · Gammes · Outils · Profil',
+    sheetCatalogTitle: 'Catalogues, Outils & Données',
+    sheetCatalogSubtitle: 'Composants · Pièces · Gammes · Outils · Profil · Données',
+    sheetSectionCatalogs: 'Catalogues Normatifs (IEC · eCl@ss · ISO)',
+    sheetSectionUtilities: 'Poste Technicien, Outils & Données',
     catComponents: 'Catalogue Composants',
     catComponentsSub: 'Modèles assemblages & organes BOM (IEC 81346)',
     catSpares: 'Catalogue Pièces de Rechange',
@@ -164,6 +170,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     catToolboxSub: 'Calculatrices (P/U/I/R, 3~ 400V, Hydraulique) & Leçons',
     catProfile: 'Profil Technicien & Pointage',
     catProfileSub: 'Matricule, zone, heures/HS, appareil & Sync LAN locale',
+    catBackup: 'Données, Excel/PDF & Coffre',
+    catBackupSub: 'Export/Import Excel & PDF, partage Android & AES-256',
     cockpitOverduePm: 'PM Dues',
     cockpitOpenHolds: 'Attentes',
     cockpitWatchMachines: 'Surveillance',
@@ -259,8 +267,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     titleProfile: 'ملف التقني وساعات العمل',
     titleStats: 'الإحصائيات والاعتمادية',
     titleBackup: 'البيانات، Excel و PDF',
-    sheetCatalogTitle: 'الكاتالوجات والأدوات التقنية',
-    sheetCatalogSubtitle: 'مكونات · قطع غيار · وقائية · أدوات · ملف التقني',
+    sheetCatalogTitle: 'الكاتالوجات والأدوات والبيانات',
+    sheetCatalogSubtitle: 'مكونات · قطع غيار · وقائية · أدوات · ملف التقني · البيانات',
+    sheetSectionCatalogs: 'الكاتالوجات القياسية (IEC · eCl@ss · ISO)',
+    sheetSectionUtilities: 'مركز التقني والأدوات والبيانات',
     catComponents: 'كاتالوج المكونات والتجميعات',
     catComponentsSub: 'قوالب Assemblages وشجرة BOM (IEC 81346)',
     catSpares: 'كاتالوج قطع الغيار',
@@ -273,6 +283,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     catToolboxSub: 'حاسبات (P/U/I/R، محركات 400V، هيدروليك) ودروس تقنية',
     catProfile: 'ملف التقني وساعات العمل والمزامنة',
     catProfileSub: 'الهوية، المنطقة، الساعات الإضافية، الجهاز ومشاركة LAN',
+    catBackup: 'البيانات، Excel/PDF والخزنة',
+    catBackupSub: 'تصدير واستيراد Excel وPDF، مشاركة أندرويد وتشفير AES-256',
     cockpitOverduePm: 'وقائية مستحقة',
     cockpitOpenHolds: 'قيد الانتظار',
     cockpitWatchMachines: 'تحت المراقبة',

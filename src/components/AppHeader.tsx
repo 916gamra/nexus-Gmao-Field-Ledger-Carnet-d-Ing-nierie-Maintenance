@@ -3,11 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
   Bell,
-  Calculator,
-  Database,
   Moon,
   Sun,
-  UserCheck,
   WifiOff,
 } from 'lucide-react';
 import { StorageBackendType } from '../storage/db';
@@ -46,21 +43,18 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenNotifications,
   onSelectTab,
 }) => {
-  const isToolboxActive = activeTab === 'toolbox';
-  const isProfileActive = activeTab === 'profile';
   const isStatsActive = activeTab === 'stats';
-  const isBackupActive = activeTab === 'backup';
   const badgeText =
     unreadNotificationsCount > 9 ? '9+' : String(unreadNotificationsCount);
 
   return (
     <>
-      <header className="sticky top-0 z-30 pt-[calc(env(safe-area-inset-top,0px)+6px)] pb-1.5 px-2 sm:px-2.5 pointer-events-none no-print">
+      <header className="sticky top-0 z-30 pt-[calc(env(safe-area-inset-top,0px)+6px)] pb-1.5 px-2.5 pointer-events-none no-print">
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-          className="oneui-top-nav-capsule pointer-events-auto w-full max-w-[430px] mx-auto h-[50px] px-1.5 sm:px-2 rounded-full bg-white/78 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_14px_34px_-8px_rgba(15,23,42,0.20),0_4px_12px_-4px_rgba(15,23,42,0.09),inset_0_1px_1px_rgba(255,255,255,0.98)] flex items-center justify-between gap-1 will-change-transform"
+          className="oneui-top-nav-capsule pointer-events-auto w-full max-w-[430px] mx-auto h-[50px] px-2.5 rounded-full bg-white/78 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_14px_34px_-8px_rgba(15,23,42,0.20),0_4px_12px_-4px_rgba(15,23,42,0.09),inset_0_1px_1px_rgba(255,255,255,0.98)] flex items-center justify-between gap-2 will-change-transform"
         >
           {/* Left: Brand Identity (always LTR anchor) */}
           <a
@@ -69,31 +63,31 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               e.preventDefault();
               onSelectTab('dashboard');
             }}
-            className="flex items-center gap-1 sm:gap-1.5 pl-0.5 sm:pl-1 text-[12px] sm:text-[13px] font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 pl-1 text-[13px] font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
           >
             <img
               src="/pwa-192x192.png"
               alt=""
-              className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px] rounded-full shadow-2xs shrink-0"
+              className="w-[24px] h-[24px] rounded-full shadow-2xs shrink-0"
             />
             <span>GMAO</span>
           </a>
 
-          {/* Right: Isolated System Controls (Bell · Outils · Profil · Stats · Données · FR/AR · Theme) */}
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          {/* Right: Isolated Top Controls (Bell · Stats · FR/AR · Theme) */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onOpenNotifications}
               aria-label={t('topNotificationsTitle')}
               title={t('topNotificationsTitle')}
               aria-expanded={isNotificationsOpen}
-              className={`relative min-h-[32px] min-w-[32px] sm:min-h-[34px] sm:min-w-[34px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+              className={`relative min-h-[34px] min-w-[34px] sm:min-h-[36px] sm:min-w-[36px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
                 isNotificationsOpen
                   ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
                   : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
               }`}
             >
-              <Bell className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />
+              <Bell className="w-[15px] h-[15px]" />
               {unreadNotificationsCount > 0 && (
                 <span
                   aria-label={`${unreadNotificationsCount} notifications non lues`}
@@ -106,62 +100,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
             <button
               type="button"
-              onClick={() => onSelectTab('toolbox')}
-              aria-label={t('topToolboxTitle')}
-              title={t('topToolboxTitle')}
-              aria-current={isToolboxActive ? 'page' : undefined}
-              className={`min-h-[32px] min-w-[32px] sm:min-h-[34px] sm:min-w-[34px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
-                isToolboxActive
-                  ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
-                  : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
-              }`}
-            >
-              <Calculator className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSelectTab('profile')}
-              aria-label={t('topProfileTitle')}
-              title={t('topProfileTitle')}
-              aria-current={isProfileActive ? 'page' : undefined}
-              className={`min-h-[32px] min-w-[32px] sm:min-h-[34px] sm:min-w-[34px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
-                isProfileActive
-                  ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
-                  : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
-              }`}
-            >
-              <UserCheck className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />
-            </button>
-
-            <button
-              type="button"
               onClick={() => onSelectTab('stats')}
               aria-label={t('topStatsTitle')}
               title={t('topStatsTitle')}
               aria-current={isStatsActive ? 'page' : undefined}
-              className={`min-h-[32px] min-w-[32px] sm:min-h-[34px] sm:min-w-[34px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+              className={`min-h-[34px] min-w-[34px] sm:min-h-[36px] sm:min-w-[36px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
                 isStatsActive
                   ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
                   : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
               }`}
             >
-              <BarChart3 className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSelectTab('backup')}
-              aria-label={t('topDataTitle')}
-              title={t('topDataTitle')}
-              aria-current={isBackupActive ? 'page' : undefined}
-              className={`min-h-[32px] min-w-[32px] sm:min-h-[34px] sm:min-w-[34px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
-                isBackupActive
-                  ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
-                  : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
-              }`}
-            >
-              <Database className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />
+              <BarChart3 className="w-[15px] h-[15px]" />
             </button>
 
             <button

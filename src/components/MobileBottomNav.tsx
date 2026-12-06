@@ -42,7 +42,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onOpenCatalogSheet,
 }) => {
   const activeSlot = getActiveBottomNavSlot(activeTab);
-  const isSystemTopPage = activeTab === 'stats' || activeTab === 'backup';
+  const isSystemTopPage = activeTab === 'stats';
 
   const items: Array<{
     slot: BottomNavSlot;

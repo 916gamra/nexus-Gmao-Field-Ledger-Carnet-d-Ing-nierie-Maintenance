@@ -133,7 +133,10 @@ export function isCatalogSheetTab(tab: ActiveTab): boolean {
   return (
     tab === 'components' ||
     tab === 'spares' ||
-    tab === 'corrective_catalog'
+    tab === 'corrective_catalog' ||
+    tab === 'toolbox' ||
+    tab === 'profile' ||
+    tab === 'backup'
   );
 }
 
@@ -142,7 +145,7 @@ export function getActiveBottomNavSlot(tab: ActiveTab): BottomNavSlot {
   if (tab === 'preventive') return 'preventive';
   if (tab === 'journal') return 'journal';
   if (tab === 'machines') return 'machines';
-  if (tab === 'stats' || tab === 'backup' || tab === 'toolbox' || tab === 'profile') {
+  if (tab === 'stats') {
     return 'dashboard';
   }
   return 'catalogs';
