@@ -312,6 +312,22 @@ export function applyOneTapPmCompletion(
       ? pmPlan.standardProcedureSteps.map((s) => `• ${s}`).join('\n')
       : `• Exécution et contrôle conforme de la gamme ${pmPlan.taskCode} sur ${pmPlan.bomNodeTag}.`;
 
+  const consumedRcaRow =
+    pmPlan.isoActivity === 'RPL' && pmPlan.linkedSparePartSku
+      ? [
+          {
+            id: `rca_pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            bomNodeTag: pmPlan.bomNodeTag,
+            comp: pmPlan.bomNodeTag,
+            constat: `Remplacement préventif programmé (${pmPlan.taskCode})`,
+            impact: 'Prévention usure / dérive fonctionnelle',
+            maintenanceActionCode: 'RPL' as const,
+            sparePartSku: pmPlan.linkedSparePartSku,
+            sparePartQty: 1,
+          },
+        ]
+      : [];
+
   const generatedRecord: EngineeringRecord = {
     id: `rec_pm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     refNumber,
@@ -325,8 +341,12 @@ export function applyOneTapPmCompletion(
     technician,
     summary: `Validation terrain rapide de la gamme préventive ${pmPlan.taskCode} (${pmPlan.isoActivity} · ${pmPlan.strategy}) sur l’organe IEC 81346 ${pmPlan.bomNodeTag}.${
       isMeterBased ? ` Compteur relevé : ${currentMeter} ${pmPlan.frequencyUnit === 'HOURS' ? 'h' : 'cycles'}.` : ''
+    }${
+      pmPlan.isoActivity === 'RPL' && pmPlan.linkedSparePartSku
+        ? ` Pièce consommée : SKU ${pmPlan.linkedSparePartSku} (×1).`
+        : ''
     }`,
-    rca: [],
+    rca: consumedRcaRow,
     actions: `${stepsText}\n• Critère d’acceptation vérifié : ${pmPlan.acceptanceCriteria}`,
     recommendations: isMeterBased
       ? `Prochaine échéance compteur à ${currentMeter + pmPlan.frequencyValue} ${

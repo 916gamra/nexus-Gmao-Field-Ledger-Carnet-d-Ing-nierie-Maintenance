@@ -71,6 +71,13 @@ import {
 } from './isoCatalog';
 import { DEFAULT_TECHNICIAN } from './recordMeta';
 import {
+  advanceBootState,
+  BOOT_STAGE_SEQUENCE,
+  createInitialBootState,
+  formatBootStageDetail,
+  shouldReleaseSplash,
+} from './bootPipeline';
+import {
   addDaysToIsoDate,
   applyOneTapPmCompletion,
   buildMonthlyCalendarMatrix,
@@ -111,6 +118,30 @@ import {
   validateSubOrderTransition,
 } from './en13306HoldLogic';
 import { InterventionSubOrder } from './types';
+import {
+  convertIndustrialUnit,
+  solveHydraulics,
+  solveOhmLaw,
+  solveThreePhaseMotor,
+  solveTransmission,
+} from './engineeringCalculators';
+import {
+  buildPlantZone,
+  computeWorkHoursSummary,
+  countMachinesInZone,
+  DEFAULT_TECHNICIAN_PROFILE,
+  filterTechKnowledgeNotes,
+  formatTechnicianSignature,
+  SEED_TECH_NOTES,
+  SEED_WORK_LOGS,
+  SEED_ZONES,
+  validateZoneInput,
+} from './profileAndZonesLogic';
+import {
+  buildPeerSyncPacket,
+  isPrivateLanHost,
+  parseAndValidatePeerSyncPacket,
+} from './peerSyncProtocol';
 
 test('formatDateFR formats ISO dates to DD/MM/YYYY accurately', () => {
   assert.equal(formatDateFR('2026-11-11'), '11/11/2026');
@@ -988,6 +1019,8 @@ test('navigationLogic maps every ActiveTab to the new 5-slot BottomNav, 4-Catalo
     'components',
     'spares',
     'corrective_catalog',
+    'toolbox',
+    'profile',
     'stats',
     'backup',
   ];
@@ -1019,9 +1052,13 @@ test('navigationLogic maps every ActiveTab to the new 5-slot BottomNav, 4-Catalo
   assert.equal(getActiveBottomNavSlot('journal'), 'journal');
   assert.equal(getActiveBottomNavSlot('machines'), 'machines');
 
-  // System pages (stats, backup) belong strictly to Top Bar, NOT the catalog sheet
+  // System pages (toolbox, profile, stats, backup) belong strictly to system group
+  assert.equal(isCatalogSheetTab('toolbox'), false);
+  assert.equal(isCatalogSheetTab('profile'), false);
   assert.equal(isCatalogSheetTab('stats'), false);
   assert.equal(isCatalogSheetTab('backup'), false);
+  assert.equal(getModuleDescriptor('toolbox').group, 'system');
+  assert.equal(getModuleDescriptor('profile').group, 'system');
   assert.equal(getModuleDescriptor('stats').group, 'system');
   assert.equal(getModuleDescriptor('backup').group, 'system');
 
@@ -1790,4 +1827,266 @@ test('industrialCognition Pillar 3 & 4: detectPmStockConflicts, detectBadActors 
   );
 });
 
+test('bootPipeline FSM enforces monotonic progress, real telemetry formatting, and safe splash release', () => {
+  const s0 = createInitialBootState();
+  assert.equal(s0.stage, 'BOOT_INIT');
+  assert.equal(s0.isComplete, false);
+  assert.equal(s0.percent, 10);
 
+  const s1 = advanceBootState(s0, 'STORAGE_OPEN', {
+    elapsedMs: 12,
+    backend: 'IndexedDB',
+    storagePersisted: true,
+  });
+  assert.equal(s1.stage, 'STORAGE_OPEN');
+  assert.equal(s1.percent, 32);
+  assert.match(formatBootStageDetail('STORAGE_OPEN', s1), /IndexedDB.*Persistance protégée/);
+
+  const s2 = advanceBootState(s1, 'DATA_HYDRATED', {
+    elapsedMs: 28,
+    metrics: { machineCount: 4, recordCount: 9, sparePartCount: 12, auditCount: 6 },
+  });
+  assert.equal(s2.percent, 62);
+  assert.equal(
+    formatBootStageDetail('DATA_HYDRATED', s2),
+    '4 machines · 9 fiches · 12 SKUs'
+  );
+
+  // Attempting an out-of-order regression must never lower stage or percent
+  const regressedAttempt = advanceBootState(s2, 'STORAGE_OPEN', { elapsedMs: 10 });
+  assert.equal(regressedAttempt.stage, 'DATA_HYDRATED');
+  assert.equal(regressedAttempt.percent, 62);
+  assert.equal(regressedAttempt.totalElapsedMs, 28);
+
+  const s3 = advanceBootState(s2, 'COGNITION_SYNC', {
+    elapsedMs: 41,
+    metrics: { bomNodeCount: 18, pmPlanCount: 11, fleetHealthScore: 82 },
+  });
+  assert.equal(
+    formatBootStageDetail('COGNITION_SYNC', s3),
+    '18 organes BOM · 11 gammes PM · Santé Parc 82/100'
+  );
+
+  const s4 = advanceBootState(s3, 'PWA_READY', {
+    elapsedMs: 55,
+    swReady: true,
+  });
+  assert.equal(s4.isComplete, true);
+  assert.equal(s4.percent, 100);
+  assert.equal(s4.completedStages.length, BOOT_STAGE_SEQUENCE.length);
+  assert.match(formatBootStageDetail('PWA_READY', s4), /Mode Hors-Ligne actif \(55 ms\)/);
+
+  // Splash release guard: waits for minDwellMs + all stages shown, unless maxSafetyMs triggers
+  assert.equal(
+    shouldReleaseSplash({
+      isBootComplete: true,
+      elapsedMs: 900,
+      minDwellMs: 2250,
+      maxSafetyMs: 4600,
+      visualStageIndex: 4,
+      totalStages: 5,
+    }),
+    false
+  );
+  assert.equal(
+    shouldReleaseSplash({
+      isBootComplete: true,
+      elapsedMs: 2300,
+      minDwellMs: 2250,
+      maxSafetyMs: 4600,
+      visualStageIndex: 4,
+      totalStages: 5,
+    }),
+    true
+  );
+  assert.equal(
+    shouldReleaseSplash({
+      isBootComplete: false,
+      elapsedMs: 4700,
+      minDwellMs: 2250,
+      maxSafetyMs: 4600,
+      visualStageIndex: 1,
+      totalStages: 5,
+    }),
+    true
+  );
+});
+
+test('applyOneTapPmCompletion logs linked spare part SKU in rca when isoActivity is RPL', () => {
+  const machine = ensureMachineBomAndPmInitialized(SEED_MACHINES[0], SEED_RECORDS);
+  const rplPlan = buildCustomMachinePmPlan({
+    machine,
+    bomNodeTag: `${machine.code}-HYD-F01`,
+    isoActivity: 'RPL',
+    strategy: 'SYSTEMATIC',
+    title: 'Remplacement filtre retour 10µm',
+    frequencyValue: 90,
+    frequencyUnit: 'DAYS',
+    machineCondition: 'SHUTDOWN',
+    acceptanceCriteria: 'Pression différentielle < 1.2 bar',
+    linkedSparePartSku: '30-01-0001',
+  });
+
+  const { generatedRecord } = applyOneTapPmCompletion(
+    machine,
+    rplPlan,
+    '2026-11-20',
+    SEED_RECORDS
+  );
+  assert.equal(generatedRecord.rca.length, 1);
+  assert.equal(generatedRecord.rca[0].sparePartSku, '30-01-0001');
+  assert.equal(generatedRecord.rca[0].sparePartQty, 1);
+  assert.equal(generatedRecord.rca[0].maintenanceActionCode, 'RPL');
+  assert.match(generatedRecord.summary, /SKU 30-01-0001/);
+});
+
+
+test('engineeringCalculators: solveOhmLaw, solveThreePhaseMotor, solveHydraulics, solveTransmission, and convertIndustrialUnit enforce SI dimensional accuracy', () => {
+  // 1. Ohm's Law: U=24V, I=3A -> R=8Ω, P=72W
+  const ohmUI = solveOhmLaw({ U: 24, I: 3 });
+  assert.equal(ohmUI.ok, true);
+  if (ohmUI.ok) {
+    assert.equal(ohmUI.result.R, 8);
+    assert.equal(ohmUI.result.P, 72);
+  }
+
+  // Reject fewer than 2 positive parameters
+  const ohmFail = solveOhmLaw({ U: 24 });
+  assert.equal(ohmFail.ok, false);
+
+  // 2. 3-Phase Motor: 15 kW at 400V, cosPhi=0.85, efficiency=90%
+  const motor = solveThreePhaseMotor({
+    mode: 'POWER_TO_CURRENT',
+    voltageV: 400,
+    powerKw: 15,
+    cosPhi: 0.85,
+    efficiencyPercent: 90,
+  });
+  assert.equal(motor.ok, true);
+  if (motor.ok) {
+    assert.ok(motor.result.currentA > 28 && motor.result.currentA < 29);
+    assert.equal(motor.result.recommendedCableMm2, '6 mm² Cu');
+  }
+
+  // 3. Hydraulics: 180 bar, D=100mm, d=56mm, Q=40 L/min
+  const hyd = solveHydraulics({
+    pressureBar: 180,
+    boreDiameterMm: 100,
+    rodDiameterMm: 56,
+    flowRateLpm: 40,
+  });
+  assert.equal(hyd.ok, true);
+  if (hyd.ok) {
+    assert.ok(hyd.result.pushForceKn > 141 && hyd.result.pushForceKn < 142);
+    assert.ok(hyd.result.pullForceKn > 96 && hyd.result.pullForceKn < 98);
+    assert.equal(hyd.result.hydraulicPowerKw, 12);
+  }
+
+  // Reject rod diameter >= bore diameter
+  const hydInvalid = solveHydraulics({
+    pressureBar: 180,
+    boreDiameterMm: 80,
+    rodDiameterMm: 85,
+    flowRateLpm: 30,
+  });
+  assert.equal(hydInvalid.ok, false);
+
+  // 4. Belt / Pulley Transmission: N1=1450 rpm, D1=120mm, D2=300mm, P=7.5kW -> ratio=2.5, N2=580 rpm
+  const trans = solveTransmission({
+    driverRpm: 1450,
+    driverDiameterMm: 120,
+    drivenDiameterMm: 300,
+    powerKw: 7.5,
+  });
+  assert.equal(trans.ok, true);
+  if (trans.ok) {
+    assert.equal(trans.result.ratio, 2.5);
+    assert.equal(trans.result.drivenRpm, 580);
+  }
+
+  // 5. Industrial unit conversion
+  const convBar = convertIndustrialUnit(10, 'BAR_TO_PSI');
+  assert.ok(convBar.outputValue > 145 && convBar.outputValue < 145.1);
+});
+
+test('profileAndZonesLogic & peerSyncProtocol validate PlantZones, work hours & overtime summary, RFC1918 LAN hosts, and peer packets', () => {
+  // Signature formatting
+  const sig = formatTechnicianSignature(DEFAULT_TECHNICIAN_PROFILE);
+  assert.match(sig, /Youssef/);
+  assert.match(sig, /TECH-204/);
+
+  // Zone validation & duplicate rejection
+  const validZone = validateZoneInput(
+    {
+      code: 'z-usin-05',
+      name: 'Atelier Usinage CNC',
+      building: 'Bâtiment C',
+      floorOrBay: 'Travée 2',
+      riskLevel: 'STANDARD',
+      responsible: 'M. Karim',
+    },
+    SEED_ZONES
+  );
+  assert.equal(validZone.valid, true);
+  if (validZone.valid) {
+    const built = buildPlantZone(validZone.normalizedCode, {
+      code: validZone.normalizedCode,
+      name: 'Atelier Usinage CNC',
+      building: 'Bâtiment C',
+      floorOrBay: 'Travée 2',
+      riskLevel: 'STANDARD',
+      responsible: 'M. Karim',
+    });
+    assert.equal(built.code, 'Z-USIN-05');
+  }
+
+  // Count machines in seed zone
+  const countHyd = countMachinesInZone(SEED_ZONES[1], SEED_MACHINES);
+  assert.ok(countHyd >= 1);
+
+  // Work hours & overtime summary
+  const summary = computeWorkHoursSummary(
+    SEED_WORK_LOGS,
+    SEED_RECORDS,
+    DEFAULT_TECHNICIAN_PROFILE,
+    '2026-11'
+  );
+  assert.equal(summary.totalDaysWorked, SEED_WORK_LOGS.length);
+  assert.ok(summary.totalRegularHours >= 30);
+  assert.ok(summary.totalOvertimeHours >= 5);
+  assert.ok(summary.gmaoInterventionHours > 0);
+
+  // Filter field knowledge notes
+  const lotoNotes = filterTechKnowledgeNotes(SEED_TECH_NOTES, 'SECURITE_LOTO', 'LOTO');
+  assert.ok(lotoNotes.length >= 1);
+
+  // RFC1918 private LAN host validation
+  assert.equal(isPrivateLanHost('192.168.1.50'), true);
+  assert.equal(isPrivateLanHost('10.0.4.12'), true);
+  assert.equal(isPrivateLanHost('172.20.1.9'), true);
+  assert.equal(isPrivateLanHost('gmao-master.local'), true);
+  assert.equal(isPrivateLanHost('8.8.8.8'), false);
+  assert.equal(isPrivateLanHost('https://evil.example.com'), false);
+  assert.equal(isPrivateLanHost(undefined), false);
+  assert.equal(isPrivateLanHost(''), false);
+
+  // Peer Sync Packet v1 build & parse round-trip
+  const packet = buildPeerSyncPacket({
+    profile: DEFAULT_TECHNICIAN_PROFILE,
+    kind: 'TECH_ALERT',
+    title: 'Alerte Echauffement Redresseur ELV-06',
+    message: 'Vérifier pont de diodes et ventilateur 24V.',
+    urgency: 'CRITICAL',
+    zoneCode: 'Z-LOG-01',
+    machines: [SEED_MACHINES[0]],
+    records: [SEED_RECORDS[0]],
+    techNotes: [SEED_TECH_NOTES[0]],
+  });
+  const parsed = parseAndValidatePeerSyncPacket(JSON.stringify(packet));
+  assert.equal(parsed.valid, true);
+  if (parsed.valid) {
+    assert.equal(parsed.packet.schema, 'GMAO_LAN_PEER_V1');
+    assert.equal(parsed.packet.urgency, 'CRITICAL');
+    assert.equal(parsed.packet.machines?.length, 1);
+  }
+});

@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Boxes,
+  Building2,
   Edit3,
   Gauge,
+  MapPin,
   Plus,
   QrCode,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -14,16 +18,25 @@ import {
   CriticalityClass,
   EngineeringRecord,
   Machine,
+  MachineDocCategory,
+  MachineDocumentMeta,
   MachinePmPlanItem,
   MachineSubSystemCode,
+  PlantZone,
   RecordStatus,
   SparePartCatalogueItem,
+  ZoneRiskLevel,
 } from '../domain/types';
 import {
   buildMachineRecord,
   computeMachineDossierSummary,
   validateMachineInput,
 } from '../domain/ledgerLogic';
+import {
+  buildPlantZone,
+  countMachinesInZone,
+  validateZoneInput,
+} from '../domain/profileAndZonesLogic';
 import { collectFleetPmSchedule } from '../domain/preventiveCalendarLogic';
 import {
   computeMachineHealthIndex,
@@ -37,16 +50,59 @@ import { MachineCard } from './MachineCard';
 import { MachineDossierView } from './MachineDossierView';
 
 type MachineQuickFilter = 'ALL' | 'OVERDUE_PM' | 'WATCH' | 'CLASS_A';
+type RegistrySectionMode = 'MACHINES' | 'ZONES';
+
+const ZONE_RISK_BADGES: Record<ZoneRiskLevel, { label: string; className: string }> = {
+  STANDARD: {
+    label: 'Risque Standard',
+    className: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+  },
+  ELEVATED: {
+    label: 'Risque Élevé (LOTO)',
+    className: 'bg-amber-100 text-amber-900 border-amber-300',
+  },
+  ATEX_CRITIQUE: {
+    label: 'Zone ATEX / Critique',
+    className: 'bg-rose-100 text-rose-900 border-rose-300',
+  },
+  LOW: {
+    label: 'Risque Standard',
+    className: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+  },
+  MEDIUM: {
+    label: 'Risque Modéré (EPI)',
+    className: 'bg-blue-100 text-blue-900 border-blue-300',
+  },
+  HIGH: {
+    label: 'Risque Élevé (LOTO)',
+    className: 'bg-amber-100 text-amber-900 border-amber-300',
+  },
+  ATEX: {
+    label: 'Zone ATEX / Critique',
+    className: 'bg-rose-100 text-rose-900 border-rose-300',
+  },
+};
 
 interface MachineRegistryViewProps {
   machines: Machine[];
   records: EngineeringRecord[];
   spareParts: ReadonlyArray<SparePartCatalogueItem>;
+  zones?: ReadonlyArray<PlantZone>;
+  documentsMeta?: ReadonlyArray<MachineDocumentMeta>;
   activeDossierMachineId: string | null;
   t: (key: keyof TranslationDictionary) => string;
   onSelectDossierMachine: (machineId: string | null) => void;
   onSaveMachine: (machine: Machine) => void;
   onDeleteMachine: (machine: Machine) => void;
+  onSaveZone?: (zone: PlantZone) => Promise<boolean>;
+  onDeleteZone?: (zoneId: string) => Promise<void>;
+  onUploadPdfDocument?: (params: {
+    machineId: string;
+    file: File;
+    category: MachineDocCategory;
+    customTitle?: string;
+  }) => Promise<MachineDocumentMeta>;
+  onDeletePdfDocument?: (docId: string) => Promise<void>;
   onUpdateMachineMeter: (
     machineId: string,
     operatingHours: number,
@@ -71,6 +127,7 @@ interface MachineRegistryViewProps {
   onDeleteRecord: (record: EngineeringRecord) => void;
   onApproveRecord?: (recordId: string) => void;
   onOpenQrScanner?: () => void;
+  onNotify?: (msg: string) => void;
   openCreateTrigger?: number;
   openMeterTrigger?: number;
 }
@@ -79,11 +136,17 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
   machines,
   records,
   spareParts,
+  zones = [],
+  documentsMeta = [],
   activeDossierMachineId,
   t,
   onSelectDossierMachine,
   onSaveMachine,
   onDeleteMachine,
+  onSaveZone,
+  onDeleteZone,
+  onUploadPdfDocument,
+  onDeletePdfDocument,
   onUpdateMachineMeter,
   onNewRecordForMachine,
   onExecutePmPlan,
@@ -95,10 +158,24 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
   onDeleteRecord,
   onApproveRecord,
   onOpenQrScanner,
+  onNotify,
   openCreateTrigger = 0,
   openMeterTrigger = 0,
 }) => {
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [sectionMode, setSectionMode] = useState<RegistrySectionMode>('MACHINES');
+
+  // PlantZone Create/Edit Bottom Sheet state
+  const [isZoneSheetOpen, setIsZoneSheetOpen] = useState(false);
+  const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
+  const [zoneCode, setZoneCode] = useState('');
+  const [zoneName, setZoneName] = useState('');
+  const [zoneBuilding, setZoneBuilding] = useState('');
+  const [zoneBay, setZoneBay] = useState('');
+  const [zoneRisk, setZoneRisk] = useState<ZoneRiskLevel>('MEDIUM');
+  const [zoneResponsible, setZoneResponsible] = useState('');
+  const [zoneDescription, setZoneDescription] = useState('');
+  const [zoneFormError, setZoneFormError] = useState<string | null>(null);
 
   // Create/Edit Bottom Sheet state (NEVER inline in list!)
   const [isFormSheetOpen, setIsFormSheetOpen] = useState(openCreateTrigger > 0);
@@ -345,6 +422,61 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
     setMeterMachine(null);
   };
 
+  const openCreateZoneSheet = () => {
+    setEditingZoneId(null);
+    setZoneCode('');
+    setZoneName('');
+    setZoneBuilding('');
+    setZoneBay('');
+    setZoneRisk('MEDIUM');
+    setZoneResponsible('');
+    setZoneDescription('');
+    setZoneFormError(null);
+    setIsZoneSheetOpen(true);
+  };
+
+  const openEditZoneSheet = (z: PlantZone) => {
+    setEditingZoneId(z.id);
+    setZoneCode(z.code);
+    setZoneName(z.name);
+    setZoneBuilding(z.building);
+    setZoneBay(z.floorOrBay || '');
+    setZoneRisk(z.riskLevel);
+    setZoneResponsible(z.responsible || '');
+    setZoneDescription(z.description || '');
+    setZoneFormError(null);
+    setIsZoneSheetOpen(true);
+  };
+
+  const handleSaveZoneSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setZoneFormError(null);
+    const validation = validateZoneInput(
+      { code: zoneCode, name: zoneName, building: zoneBuilding },
+      zones,
+      editingZoneId
+    );
+    if (!validation.valid) {
+      setZoneFormError(validation.error);
+      return;
+    }
+    const existing = editingZoneId ? zones.find((z) => z.id === editingZoneId) : undefined;
+    const built = buildPlantZone({
+      id: editingZoneId || undefined,
+      code: validation.normalizedCode,
+      name: zoneName,
+      building: zoneBuilding,
+      floorOrBay: zoneBay,
+      riskLevel: zoneRisk,
+      responsible: zoneResponsible,
+      description: zoneDescription,
+      existing,
+    });
+    await onSaveZone?.(built);
+    setIsZoneSheetOpen(false);
+    onNotify?.(`Zone usine « ${built.code} — ${built.name} » enregistrée.`);
+  };
+
   if (activeDossierMachineId) {
     const dossierMachine = machines.find((m) => m.id === activeDossierMachineId);
     return (
@@ -352,15 +484,19 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
         machine={dossierMachine}
         records={records}
         spareParts={spareParts}
+        documentsMeta={documentsMeta}
         onBack={() => onSelectDossierMachine(null)}
         onNewRecordForMachine={onNewRecordForMachine}
         onExecutePmPlan={onExecutePmPlan}
         onInstallTemplate={onInstallTemplate}
+        onUploadPdfDocument={onUploadPdfDocument}
+        onDeletePdfDocument={onDeletePdfDocument}
         onOpenPrintModal={onOpenPrintModal}
         onEditRecord={onEditRecord}
         onDuplicateRecord={onDuplicateRecord}
         onDeleteRecord={onDeleteRecord}
         onApproveRecord={onApproveRecord}
+        onNotify={onNotify}
       />
     );
   }
@@ -369,6 +505,153 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* Top Mode Switcher: Équipements vs Zones Usine */}
+      <div className="bg-white rounded-[22px] p-1.5 border border-slate-200/90 shadow-xs flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setSectionMode('MACHINES')}
+          className={`flex-1 py-2 px-3 rounded-[16px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            sectionMode === 'MACHINES'
+              ? 'bg-[#0369A1] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          Équipements ({machines.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSectionMode('ZONES')}
+          className={`flex-1 py-2 px-3 rounded-[16px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            sectionMode === 'ZONES'
+              ? 'bg-[#0369A1] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          Zones Usine ({zones.length})
+        </button>
+      </div>
+
+      {sectionMode === 'ZONES' ? (
+        <div className="space-y-3">
+          <div className="bg-white rounded-[24px] border border-slate-200 p-4 shadow-xs flex items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#0369A1]">
+                Topologie &amp; Découpage Usine (ISO 14224 Niveau 3-4)
+              </span>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Registre des Zones, Ateliers &amp; Risques HSE
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={openCreateZoneSheet}
+              className="px-3.5 py-2 rounded-full bg-[#0369A1] text-white text-xs font-extrabold flex items-center gap-1 shrink-0 shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              + Zone
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            {zones.map((z) => {
+              const riskMeta = ZONE_RISK_BADGES[z.riskLevel];
+              const machineCount = countMachinesInZone(z, machines);
+              return (
+                <div
+                  key={z.id}
+                  className="bg-white rounded-[24px] border border-slate-200/90 p-4 shadow-xs space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-[#0369A1] text-white font-mono text-xs font-extrabold">
+                        {z.code}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${riskMeta.className}`}
+                      >
+                        {riskMeta.label}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-mono text-[10px] font-bold">
+                        {machineCount} machine(s)
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditZoneSheet(z)}
+                        className="p-1.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        title="Modifier la zone"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      {onDeleteZone && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteZone(z.id)}
+                          className="p-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100"
+                          title="Supprimer la zone"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="text-sm font-extrabold text-slate-900">{z.name}</h4>
+                    <p className="text-xs text-slate-600 flex items-center gap-1 mt-0.5">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>
+                        {z.building}
+                        {z.floorOrBay ? ` · ${z.floorOrBay}` : ''}
+                        {z.responsible ? ` · Resp: ${z.responsible}` : ''}
+                      </span>
+                    </p>
+                  </div>
+
+                  {z.description && (
+                    <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/70 rounded-xl p-2.5">
+                      {z.description}
+                    </p>
+                  )}
+
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedZoneFilter(z.name);
+                        setSectionMode('MACHINES');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-[#0369A1] text-[11px] font-extrabold"
+                    >
+                      Voir les équipements de cette zone ({machineCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(null);
+                        setCode('');
+                        setName('');
+                        setFamily('');
+                        setZone(z.name);
+                        setFormError(null);
+                        setIsFormSheetOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 text-[11px] font-bold"
+                    >
+                      + Machine ici
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Sticky Search + Create Machine + Quick Filters Capsule */}
       <div className="sticky top-[62px] z-20 rounded-[24px] p-2.5 bg-white/88 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_12px_26px_-10px_rgba(15,23,42,0.14)] space-y-2">
         <div className="flex items-center gap-1.5">
@@ -548,6 +831,8 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
           }}
         />
       )}
+    </>
+  )}
 
       {/* DEDICATED MACHINE CREATE / EDIT BOTTOM SHEET MODAL */}
       {isFormSheetOpen && (
@@ -593,6 +878,7 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
               <MachineFormCard
                 editingMachine={editingMachine}
                 distinctFamilies={distinctFamilies}
+                registeredZones={zones}
                 isExpandedMobile={true}
                 embeddedInSheet={true}
                 onToggleMobileExpand={closeFormSheet}
@@ -610,6 +896,163 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
               />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* DEDICATED PLANT ZONE CREATE / EDIT BOTTOM SHEET MODAL */}
+      {isZoneSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 backdrop-blur-xs no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Référencer une Zone Usine"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIsZoneSheetOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveZoneSubmit}
+            className="oneui-sheet-up w-full max-w-[430px] max-h-[88dvh] rounded-t-[28px] bg-white shadow-2xl border-t border-slate-900/[0.08] flex flex-col overflow-hidden"
+          >
+            <div className="px-4 pt-3 pb-3 border-b border-slate-100 shrink-0">
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-3" />
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    {editingZoneId ? 'Modifier la Zone Usine' : 'Nouvelle Zone / Atelier Usine'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Code zone, bâtiment, niveau de risque HSE / ATEX &amp; responsable
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsZoneSheetOpen(false)}
+                  className="min-h-[38px] min-w-[38px] rounded-full bg-slate-100 text-slate-700 inline-flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto flex-1">
+              {zoneFormError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>{zoneFormError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">Code Zone *</span>
+                  <input
+                    type="text"
+                    required
+                    value={zoneCode}
+                    onChange={(e) => setZoneCode(e.target.value.toUpperCase())}
+                    placeholder="Ex: Z-PROD-03"
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs font-bold text-slate-900 bg-slate-50"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">Niveau Risque HSE</span>
+                  <select
+                    value={zoneRisk}
+                    onChange={(e) => setZoneRisk(e.target.value as ZoneRiskLevel)}
+                    className="mt-1 w-full px-2.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 bg-slate-50"
+                  >
+                    <option value="LOW">Standard (LOW)</option>
+                    <option value="MEDIUM">Modéré EPI (MEDIUM)</option>
+                    <option value="HIGH">Élevé LOTO (HIGH)</option>
+                    <option value="ATEX">Zone ATEX Critique</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Nom de l’Atelier / Zone *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={zoneName}
+                  onChange={(e) => setZoneName(e.target.value)}
+                  placeholder="Ex: Atelier Soudure Robotisée & Assemblage"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 bg-slate-50"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">Bâtiment / Hall *</span>
+                  <input
+                    type="text"
+                    required
+                    value={zoneBuilding}
+                    onChange={(e) => setZoneBuilding(e.target.value)}
+                    placeholder="Ex: Bâtiment B · Hall Est"
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-900 bg-slate-50"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">Travée / Niveau</span>
+                  <input
+                    type="text"
+                    value={zoneBay}
+                    onChange={(e) => setZoneBay(e.target.value)}
+                    placeholder="Ex: Travée B2"
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-slate-50"
+                  />
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Responsable Zone / Chef d’Atelier
+                </span>
+                <input
+                  type="text"
+                  value={zoneResponsible}
+                  onChange={(e) => setZoneResponsible(e.target.value)}
+                  placeholder="Ex: Ing. K. Mansouri"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-slate-50"
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Description &amp; Consignes Spécifiques
+                </span>
+                <textarea
+                  rows={2}
+                  value={zoneDescription}
+                  onChange={(e) => setZoneDescription(e.target.value)}
+                  placeholder="Équipements principaux, consignes de consignation LOTO..."
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-slate-50"
+                />
+              </label>
+            </div>
+
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsZoneSheetOpen(false)}
+                className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-[#0369A1] text-white text-xs font-extrabold"
+              >
+                Enregistrer la Zone Usine
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

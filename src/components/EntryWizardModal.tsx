@@ -88,6 +88,7 @@ interface EntryWizardModalProps {
   initialRecord?: EngineeringRecord | null;
   initialRecordType?: RecordType;
   preselectedMachineId?: string | null;
+  defaultTechnicianSignature?: string;
   t: (key: keyof TranslationDictionary) => string;
   onSaveRecord: (record: EngineeringRecord, openPrintPreview?: boolean) => void;
   onAddSparePart: (draft: {
@@ -114,6 +115,7 @@ export const EntryWizardModal: React.FC<EntryWizardModalProps> = ({
   initialRecord,
   initialRecordType = 'corrective',
   preselectedMachineId,
+  defaultTechnicianSignature = DEFAULT_TECHNICIAN,
   t,
   onSaveRecord,
   onAddSparePart,
@@ -149,7 +151,7 @@ export const EntryWizardModal: React.FC<EntryWizardModalProps> = ({
     initialRecord?.interventionDuration || ''
   );
   const [technician, setTechnician] = useState<string>(
-    initialRecord?.technician || DEFAULT_TECHNICIAN
+    initialRecord?.technician || defaultTechnicianSignature || DEFAULT_TECHNICIAN
   );
   const [summary, setSummary] = useState<string>(initialRecord?.summary || '');
   const [rca, setRca] = useState<RcaRow[]>(
@@ -216,7 +218,7 @@ export const EntryWizardModal: React.FC<EntryWizardModalProps> = ({
       setStatus(initialRecord.status);
       setDowntime(initialRecord.downtime || '');
       setInterventionDuration(initialRecord.interventionDuration || '');
-      setTechnician(initialRecord.technician || DEFAULT_TECHNICIAN);
+      setTechnician(initialRecord.technician || defaultTechnicianSignature || DEFAULT_TECHNICIAN);
       setSummary(initialRecord.summary);
       setRca(
         initialRecord.rca && initialRecord.rca.length > 0
@@ -241,7 +243,7 @@ export const EntryWizardModal: React.FC<EntryWizardModalProps> = ({
       setStatus(startType === 'note' ? 'Référence Technique' : 'Opérationnel');
       setDowntime('');
       setInterventionDuration('');
-      setTechnician(DEFAULT_TECHNICIAN);
+      setTechnician(defaultTechnicianSignature || DEFAULT_TECHNICIAN);
       setSummary('');
       setRca([{ id: createUniqueId('rca'), comp: '', constat: '', impact: '' }]);
       setActions('');

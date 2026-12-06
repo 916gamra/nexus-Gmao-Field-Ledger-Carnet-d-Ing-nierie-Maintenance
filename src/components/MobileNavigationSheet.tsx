@@ -1,9 +1,11 @@
 import React, { useEffect } from 'react';
 import {
   Boxes,
+  Calculator,
   CalendarClock,
   ChevronRight,
   Cpu,
+  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -17,18 +19,20 @@ interface MobileNavigationSheetProps {
   sparesCount: number;
   pmPlansCount: number;
   correctiveCodesCount: number;
+  techNotesCount?: number;
   t: (key: keyof TranslationDictionary) => string;
   onClose: () => void;
   onSelectCatalog: (
-    tab: 'components' | 'spares' | 'preventive' | 'corrective_catalog'
+    tab:
+      | 'components'
+      | 'spares'
+      | 'preventive'
+      | 'corrective_catalog'
+      | 'toolbox'
+      | 'profile'
   ) => void;
 }
 
-/**
- * Clean Engineering Catalogs Bottom Sheet.
- * Strictly contains ONLY the 4 technical catalogs (Composants, Pièces, Préventif, Correctif).
- * Never duplicates main navigation tabs or system backup screens.
- */
 export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
   isOpen,
   activeTab,
@@ -36,6 +40,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
   sparesCount,
   pmPlansCount,
   correctiveCodesCount,
+  techNotesCount = 0,
   t,
   onClose,
   onSelectCatalog,
@@ -57,11 +62,17 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
   if (!isOpen) return null;
 
   const catalogItems: Array<{
-    id: 'components' | 'spares' | 'preventive' | 'corrective_catalog';
+    id:
+      | 'components'
+      | 'spares'
+      | 'preventive'
+      | 'corrective_catalog'
+      | 'toolbox'
+      | 'profile';
     title: string;
     subtitle: string;
     standardBadge: string;
-    count: number;
+    count: number | string;
     Icon: React.ComponentType<{ className?: string }>;
     iconStyle: string;
   }> = [
@@ -101,10 +112,34 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
       Icon: Wrench,
       iconStyle: 'bg-rose-50 text-[#BE123C]',
     },
+    {
+      id: 'toolbox',
+      title: t('catToolbox'),
+      subtitle: t('catToolboxSub'),
+      standardBadge: 'P/U/I/R · 3~',
+      count: `${5 + techNotesCount}`,
+      Icon: Calculator,
+      iconStyle: 'bg-sky-50 text-[#0369A1]',
+    },
+    {
+      id: 'profile',
+      title: t('catProfile'),
+      subtitle: t('catProfileSub'),
+      standardBadge: 'POSTE & LAN',
+      count: 'ID',
+      Icon: UserCheck,
+      iconStyle: 'bg-violet-50 text-violet-700',
+    },
   ];
 
   const handleOpen = (
-    id: 'components' | 'spares' | 'preventive' | 'corrective_catalog'
+    id:
+      | 'components'
+      | 'spares'
+      | 'preventive'
+      | 'corrective_catalog'
+      | 'toolbox'
+      | 'profile'
   ) => {
     onSelectCatalog(id);
     onClose();
@@ -121,7 +156,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="oneui-sheet-up w-full max-w-[430px] rounded-t-[28px] bg-white shadow-2xl border-t border-slate-900/[0.08] max-h-[82dvh] flex flex-col overflow-hidden">
+      <div className="oneui-sheet-up w-full max-w-[430px] rounded-t-[28px] bg-white shadow-2xl border-t border-slate-900/[0.08] max-h-[84dvh] flex flex-col overflow-hidden">
         {/* Grab Handle + Header */}
         <div className="px-4 pt-3 pb-3 border-b border-slate-100 shrink-0">
           <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-3" />
@@ -148,7 +183,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
           </div>
         </div>
 
-        {/* Strictly 4 Engineering Catalog Cards */}
+        {/* Catalog & Technician Utility Cards */}
         <div className="overflow-y-auto px-4 py-3.5 space-y-2 pb-[calc(env(safe-area-inset-bottom,0px)+20px)]">
           {catalogItems.map(({ id, title, subtitle, standardBadge, count, Icon, iconStyle }) => {
             const isActive = activeTab === id;
@@ -158,7 +193,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
                 type="button"
                 onClick={() => handleOpen(id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`w-full min-h-[64px] px-3.5 py-3 rounded-[22px] border text-left flex items-center justify-between gap-3 transition-all active:scale-[0.985] cursor-pointer ${
+                className={`w-full min-h-[60px] px-3.5 py-2.5 rounded-[22px] border text-left flex items-center justify-between gap-3 transition-all active:scale-[0.985] cursor-pointer ${
                   isActive
                     ? 'bg-[#E0F2FE]/80 border-[#0369A1]/35 ring-1 ring-[#0369A1]/20'
                     : 'bg-[#F8FAFC] hover:bg-[#F2F4F7] border-slate-200/80'
@@ -166,7 +201,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
-                    className={`nav-sheet-icon w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                    className={`nav-sheet-icon w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
                       isActive ? 'bg-[#0369A1] text-white' : iconStyle
                     }`}
                   >
@@ -174,7 +209,7 @@ export const MobileNavigationSheet: React.FC<MobileNavigationSheetProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div
-                      className={`text-[13.5px] font-extrabold leading-tight truncate ${
+                      className={`text-[13px] font-extrabold leading-tight truncate ${
                         isActive ? 'text-[#0369A1]' : 'text-slate-900'
                       }`}
                     >

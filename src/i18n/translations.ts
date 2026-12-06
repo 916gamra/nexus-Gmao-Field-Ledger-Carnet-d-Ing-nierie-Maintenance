@@ -9,6 +9,8 @@ export interface TranslationDictionary {
   navCatalogs: string;
   // Top Bar tooltips & badges
   topNotificationsTitle: string;
+  topToolboxTitle: string;
+  topProfileTitle: string;
   topStatsTitle: string;
   topDataTitle: string;
   topLangLabel: string;
@@ -26,6 +28,8 @@ export interface TranslationDictionary {
   titleComponents: string;
   titleSpares: string;
   titleCorrectiveCatalog: string;
+  titleToolbox: string;
+  titleProfile: string;
   titleStats: string;
   titleBackup: string;
   // Catalog Sheet
@@ -39,6 +43,10 @@ export interface TranslationDictionary {
   catPreventiveSub: string;
   catCorrective: string;
   catCorrectiveSub: string;
+  catToolbox: string;
+  catToolboxSub: string;
+  catProfile: string;
+  catProfileSub: string;
   // Dashboard Field Cockpit
   cockpitOverduePm: string;
   cockpitOpenHolds: string;
@@ -121,6 +129,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     navMachines: 'Machines',
     navCatalogs: 'Catalogues',
     topNotificationsTitle: 'Centre de notifications & alertes',
+    topToolboxTitle: 'Boîte à outils & Carnet de savoir-faire',
+    topProfileTitle: 'Profil Technicien, Pointage & Sync Locale',
     topStatsTitle: 'Statistiques & Fiabilité ISO 14224',
     topDataTitle: 'Données, Sauvegarde & Audit',
     topLangLabel: 'FR',
@@ -132,14 +142,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     titleDashboard: 'Poste Terrain',
     titlePreventive: 'Maintenance Préventive',
     titleArchives: 'Archives & Correctif',
-    titleMachines: 'Parc Machines',
+    titleMachines: 'Parc Machines & Zones',
     titleComponents: 'Catalogue Composants',
     titleSpares: 'Catalogue Pièces',
     titleCorrectiveCatalog: 'Catalogue Correctif',
+    titleToolbox: 'Outils & Carnet de Savoir',
+    titleProfile: 'Profil Tech & Poste Admin',
     titleStats: 'Statistiques & Fiabilité',
-    titleBackup: 'Données & Coffre Local',
-    sheetCatalogTitle: 'Catalogues Techniques',
-    sheetCatalogSubtitle: 'Composants · Pièces · Préventif · Correctif',
+    titleBackup: 'Données, Excel & PDF',
+    sheetCatalogTitle: 'Catalogues & Outils Techniques',
+    sheetCatalogSubtitle: 'Composants · Pièces · Gammes · Outils · Profil',
     catComponents: 'Catalogue Composants',
     catComponentsSub: 'Modèles assemblages & organes BOM (IEC 81346)',
     catSpares: 'Catalogue Pièces de Rechange',
@@ -148,6 +160,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     catPreventiveSub: 'Procédures standards & affectations (EN 13306)',
     catCorrective: 'Catalogue Correctif (Pannes)',
     catCorrectiveSub: 'Modes, causes racines & fiches réflexes (ISO 14224)',
+    catToolbox: 'Boîte à Outils & Carnet Terrain',
+    catToolboxSub: 'Calculatrices (P/U/I/R, 3~ 400V, Hydraulique) & Leçons',
+    catProfile: 'Profil Technicien & Pointage',
+    catProfileSub: 'Matricule, zone, heures/HS, appareil & Sync LAN locale',
     cockpitOverduePm: 'PM Dues',
     cockpitOpenHolds: 'Attentes',
     cockpitWatchMachines: 'Surveillance',
@@ -222,6 +238,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     navMachines: 'الآلات',
     navCatalogs: 'الكاتالوج',
     topNotificationsTitle: 'مركز الإشعارات والتنبيهات',
+    topToolboxTitle: 'حقيبة الأدوات الهندسية ودفتر المعرفة',
+    topProfileTitle: 'ملف التقني وساعات العمل والمزامنة المحلية',
     topStatsTitle: 'الإحصائيات والاعتمادية ISO 14224',
     topDataTitle: 'البيانات والنسخ الاحتياطي',
     topLangLabel: 'AR',
@@ -233,14 +251,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     titleDashboard: 'قمرة الميدان اليومية',
     titlePreventive: 'الصيانة الوقائية والروزنامة',
     titleArchives: 'الأرشيف والتدخلات',
-    titleMachines: 'حظيرة الآلات',
+    titleMachines: 'حظيرة الآلات والمناطق',
     titleComponents: 'كاتالوج المكونات',
     titleSpares: 'كاتالوج قطع الغيار',
     titleCorrectiveCatalog: 'كاتالوج الأعطال والتصحيح',
+    titleToolbox: 'الأدوات الهندسية ودفتر المعرفة',
+    titleProfile: 'ملف التقني وساعات العمل',
     titleStats: 'الإحصائيات والاعتمادية',
-    titleBackup: 'البيانات والنسخ الاحتياطي',
-    sheetCatalogTitle: 'الكاتالوجات التقنية',
-    sheetCatalogSubtitle: 'مكونات · قطع غيار · وقائية · تصحيحية',
+    titleBackup: 'البيانات، Excel و PDF',
+    sheetCatalogTitle: 'الكاتالوجات والأدوات التقنية',
+    sheetCatalogSubtitle: 'مكونات · قطع غيار · وقائية · أدوات · ملف التقني',
     catComponents: 'كاتالوج المكونات والتجميعات',
     catComponentsSub: 'قوالب Assemblages وشجرة BOM (IEC 81346)',
     catSpares: 'كاتالوج قطع الغيار',
@@ -249,6 +269,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     catPreventiveSub: 'الإجراءات القياسية والربط بالآلات (EN 13306)',
     catCorrective: 'كاتالوج التصحيح والأعطال',
     catCorrectiveSub: 'أكواد الأعطال والأسباب والإجراءات القياسية (ISO 14224)',
+    catToolbox: 'حقيبة الأدوات ودفتر المعرفة الميداني',
+    catToolboxSub: 'حاسبات (P/U/I/R، محركات 400V، هيدروليك) ودروس تقنية',
+    catProfile: 'ملف التقني وساعات العمل والمزامنة',
+    catProfileSub: 'الهوية، المنطقة، الساعات الإضافية، الجهاز ومشاركة LAN',
     cockpitOverduePm: 'وقائية مستحقة',
     cockpitOpenHolds: 'قيد الانتظار',
     cockpitWatchMachines: 'تحت المراقبة',

@@ -85,14 +85,15 @@ flowchart TB
         A4["A4ReportSheet (Print / PDF Engine)"]
     end
 
-    subgraph STATE["State & Lifecycle Layer (src/hooks)"]
-        UL["useLedgerData (IndexedDB + Audit Trail)"]
-        UF["useRecordFilters · useTheme · useLanguage · useToast"]
-        PW["usePwaUpdate · usePwaInstall"]
+    subgraph STATE["State & Lifecycle Layer (src/hooks · src/pwa)"]
+        UL["useLedgerStore.ts (IndexedDB + Real Boot Pipeline + Audit Trail)"]
+        UF["useThemeMode.ts · useLanguage.ts · useToast.ts"]
+        PW["usePwaUpdate.ts · usePWAInstall.ts"]
     end
 
     subgraph DOMAIN["Pure Domain Layer (src/domain · Zero DOM · 100% Unit-Tested)"]
         IC["industrialCognition.ts (Health · Memory · 14d Stock · Bad Actors)"]
+        BP["bootPipeline.ts (Real Multi-Stage Boot FSM & Telemetry)"]
         NE["notificationEngine.ts (Rule-Based Alert Synthesizer)"]
         EN["en13306HoldLogic.ts (Sub-Order FSM · MTTR/MLD · BER)"]
         PM["preventiveCalendarLogic.ts (Calendar + Meter Projections)"]
@@ -101,9 +102,9 @@ flowchart TB
     end
 
     subgraph INFRA["Persistence, Crypto & Hardware (src/storage · src/utils)"]
-        IDB["ledgerStorage.ts (IndexedDB + localStorage fallback)"]
+        IDB["db.ts (IndexedDB gmao_field_ledger_idb_v2 v3 + localStorage fallback)"]
         CR["backupCrypto.ts (PBKDF2-SHA256 + AES-256-GCM)"]
-        HW["nativeHardware.ts (Haptics · QR Parser · OS Notifications)"]
+        HW["nativeHardware.ts · nativeNotifications.ts (Haptics · QR · OS Alerts)"]
     end
 
     UI --> STATE

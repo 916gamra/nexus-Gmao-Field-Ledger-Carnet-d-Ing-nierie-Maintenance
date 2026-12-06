@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { CheckCircle2, Edit3, Lock, Printer, ShieldAlert, X } from 'lucide-react';
+import { CheckCircle2, Edit3, Lock, Printer, Share2, ShieldAlert, X } from 'lucide-react';
 import { EngineeringRecord, Machine, SparePartCatalogueItem } from '../domain/types';
 import {
   formatDateFR,
@@ -20,11 +20,14 @@ import {
   MACHINE_SUBSYSTEMS,
 } from '../domain/isoCatalog';
 import { DEFAULT_TECHNICIAN, RECORD_TYPE_META } from '../domain/recordMeta';
+import { generateInterventionReportPdfFile } from '../utils/documentEngine';
+import { shareFilesOrTextNative } from '../platform/nativeBridge';
 
 interface A4ReportSheetProps {
   record: EngineeringRecord;
   machine: Machine | undefined;
   spareParts?: ReadonlyArray<SparePartCatalogueItem>;
+  companyName?: string;
   isModalOpen: boolean;
   onCloseModal: () => void;
   onEditRecord: (record: EngineeringRecord) => void;
@@ -821,6 +824,7 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
   record,
   machine,
   spareParts = [],
+  companyName = 'CIOB Industrie',
   isModalOpen,
   onCloseModal,
   onEditRecord,
@@ -844,6 +848,20 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
     window.setTimeout(() => {
       document.title = prevTitle;
     }, 500);
+  };
+
+  const handleNativeSharePdf = async () => {
+    const pdfFile = generateInterventionReportPdfFile(
+      record,
+      machine,
+      spareParts,
+      companyName
+    );
+    await shareFilesOrTextNative({
+      title: `Rapport GMAO ${record.refNumber} — ${machine?.code || ''}`,
+      text: `Rapport d'intervention GMAO ${record.refNumber} (${machine?.code || 'N/A'}) : ${record.title}`,
+      files: [pdfFile],
+    });
   };
 
   return (
@@ -899,6 +917,14 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
               )}
               <button
                 type="button"
+                onClick={handleNativeSharePdf}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Partager PDF (Android)</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   onCloseModal();
                   onEditRecord(record);
@@ -914,7 +940,7 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
                 className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>PDF A4</span>
+                <span>Imprimer A4</span>
               </button>
               <button
                 type="button"

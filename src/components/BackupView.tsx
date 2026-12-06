@@ -7,6 +7,8 @@ import {
   Database,
   Download,
   FileJson,
+  FileSpreadsheet,
+  FileText,
   HardDrive,
   History,
   KeyRound,
@@ -23,7 +25,10 @@ import {
   AuditLogEntry,
   EngineeringRecord,
   Machine,
+  PlantZone,
   SparePartCatalogueItem,
+  TechnicianProfile,
+  WorkShiftLog,
 } from '../domain/types';
 import { formatDateTimeFR, parseAndValidateBackupJson } from '../domain/ledgerLogic';
 import { PersistentStorageDiagnostics, StorageBackendType } from '../storage/db';
@@ -34,6 +39,15 @@ import {
   formatBytes,
   shareLedgerBackupJson,
 } from '../utils/fileTransfer';
+import {
+  exportLedgerToExcelFile,
+  generateFleetSummaryPdfFile,
+  parseExcelOrCsvImportFile,
+} from '../utils/documentEngine';
+import {
+  shareFilesOrTextNative,
+  triggerDirectFileDownload,
+} from '../platform/nativeBridge';
 import {
   decryptBackupPayloadJson,
   isEncryptedBackupJson,
@@ -58,6 +72,9 @@ interface BackupViewProps {
   records: EngineeringRecord[];
   auditLogs: AuditLogEntry[];
   spareParts: SparePartCatalogueItem[];
+  zones?: PlantZone[];
+  workLogs?: WorkShiftLog[];
+  profile?: TechnicianProfile;
   overduePmCount: number;
   storageBackend: StorageBackendType;
   storageDiagnostics: PersistentStorageDiagnostics;
@@ -70,6 +87,11 @@ interface BackupViewProps {
     importedAuditLogs?: AuditLogEntry[],
     importedSpareParts?: SparePartCatalogueItem[]
   ) => void;
+  onImportExcelBatch?: (batch: {
+    machines: Machine[];
+    spareParts: SparePartCatalogueItem[];
+    zones: PlantZone[];
+  }) => Promise<void>;
   onRestoreSeedData: () => void;
 }
 
@@ -78,15 +100,20 @@ export const BackupView: React.FC<BackupViewProps> = ({
   records,
   auditLogs,
   spareParts,
+  zones = [],
+  workLogs = [],
+  profile,
   overduePmCount,
   storageBackend,
   storageDiagnostics,
   onRequestPersistentStorage,
   onOpenQrScanner,
   onImportData,
+  onImportExcelBatch,
   onRestoreSeedData,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
   const { isInstalled } = usePWAInstall();
   const [hapticsOn, setHapticsOn] = useState<boolean>(() => isHapticsEnabled());
   const hapticsSupported = isHapticsSupported();
@@ -97,6 +124,15 @@ export const BackupView: React.FC<BackupViewProps> = ({
     records: EngineeringRecord[];
     auditLogs: AuditLogEntry[];
     spareParts: SparePartCatalogueItem[];
+  } | null>(null);
+
+  const [pendingExcelImport, setPendingExcelImport] = useState<{
+    fileName: string;
+    machines: Machine[];
+    spareParts: SparePartCatalogueItem[];
+    zones: PlantZone[];
+    summary: string;
+    sheetNames: string[];
   } | null>(null);
 
   const [pendingEncryptedRaw, setPendingEncryptedRaw] = useState<{
@@ -114,11 +150,111 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const canShareFiles = canUseNativeFileShare();
 
+  const handleExportExcel = () => {
+    setErrorMsg(null);
+    const excelFile = exportLedgerToExcelFile({
+      machines,
+      zones,
+      records,
+      spareParts,
+      workLogs,
+      profile,
+    });
+    triggerDirectFileDownload(excelFile);
+    triggerHaptic('success');
+    setSuccessMsg(
+      `Classeur Excel (.xlsx — 6 feuilles) téléchargé : ${machines.length} machines, ${zones.length} zones, ${records.length} interventions, ${spareParts.length} SKUs eCl@ss.`
+    );
+  };
+
+  const handleShareExcelAndroid = async () => {
+    setErrorMsg(null);
+    const excelFile = exportLedgerToExcelFile({
+      machines,
+      zones,
+      records,
+      spareParts,
+      workLogs,
+      profile,
+    });
+    const outcome = await shareFilesOrTextNative({
+      title: 'GMAO Field Ledger — Export Excel 6 Feuilles (.xlsx)',
+      text: `Export GMAO multi-feuilles (${machines.length} machines, ${records.length} rapports, ${spareParts.length} SKUs).`,
+      files: [excelFile],
+    });
+    if (outcome.status === 'shared' || outcome.status === 'downloaded_fallback') {
+      triggerHaptic('success');
+      setSuccessMsg(outcome.detail);
+    } else if (outcome.status === 'error') {
+      setErrorMsg(outcome.detail);
+    }
+  };
+
+  const handleExportAndShareFleetPdf = async () => {
+    setErrorMsg(null);
+    const pdfFile = generateFleetSummaryPdfFile(
+      machines,
+      records,
+      spareParts,
+      zones,
+      profile
+    );
+    const outcome = await shareFilesOrTextNative({
+      title: 'Synthèse Parc GMAO (PDF A4)',
+      text: `Synthèse officielle du parc machines (${machines.length} équipements, ${records.length} rapports).`,
+      files: [pdfFile],
+    });
+    if (outcome.status === 'shared' || outcome.status === 'downloaded_fallback') {
+      triggerHaptic('success');
+      setSuccessMsg(outcome.detail);
+    } else if (outcome.status === 'error') {
+      setErrorMsg(outcome.detail);
+    }
+  };
+
+  const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const parsed = await parseExcelOrCsvImportFile(file, machines, spareParts, zones);
+    e.target.value = '';
+    if (!parsed.valid) {
+      setErrorMsg(parsed.error);
+      setPendingExcelImport(null);
+      return;
+    }
+
+    setPendingExcelImport({
+      fileName: file.name,
+      machines: parsed.machines,
+      spareParts: parsed.spareParts,
+      zones: parsed.zones,
+      summary: parsed.summary,
+      sheetNames: parsed.sheetNames,
+    });
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!pendingExcelImport || !onImportExcelBatch) return;
+    await onImportExcelBatch({
+      machines: pendingExcelImport.machines,
+      spareParts: pendingExcelImport.spareParts,
+      zones: pendingExcelImport.zones,
+    });
+    triggerHaptic('success');
+    setSuccessMsg(
+      `Import Excel/CSV validé : ${pendingExcelImport.machines.length} machine(s), ${pendingExcelImport.spareParts.length} SKU(s), ${pendingExcelImport.zones.length} zone(s) fusionnées.`
+    );
+    setPendingExcelImport(null);
+  };
+
   const handleExportJson = () => {
     setErrorMsg(null);
     downloadLedgerBackupJson(machines, records, auditLogs, spareParts);
     setSuccessMsg(
-      `Sauvegarde JSON v2.2 téléchargée (${machines.length} machine(s), ${records.length} entrée(s), ${spareParts.length} SKU(s), ${auditLogs.length} événement(s) d'audit).`
+      `Sauvegarde JSON v2.3 téléchargée (${machines.length} machine(s), ${records.length} entrée(s), ${spareParts.length} SKU(s), ${auditLogs.length} événement(s) d'audit).`
     );
   };
 
@@ -421,6 +557,113 @@ export const BackupView: React.FC<BackupViewProps> = ({
         </div>
       )}
 
+      {pendingExcelImport && (
+        <div className="bg-white border-2 border-[#047857] rounded-[26px] p-5 shadow-md space-y-3">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-[#047857]">
+              Validation du Classeur Excel / CSV avant fusion
+            </span>
+            <h3 className="text-base font-bold text-slate-900 mt-0.5">
+              Fichier : <span className="font-mono">{pendingExcelImport.fileName}</span>
+            </h3>
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {pendingExcelImport.summary}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleConfirmExcelImport}
+              className="min-h-[44px] px-4 py-2 rounded-2xl bg-[#047857] hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Fusionner dans la Base Locale
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingExcelImport(null)}
+              className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-200 bg-white text-slate-600 text-xs font-semibold cursor-pointer"
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* One UI Grouped Block — Moteur Excel (.xlsx — 6 Feuilles) & Synthèse Parc PDF (Partage Natif Android) */}
+      <motion.div
+        initial={{ opacity: 0, y: 14 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        className="bg-white border border-slate-900/[0.06] rounded-[26px] p-5 shadow-2xs space-y-4"
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#047857] uppercase tracking-wider">
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Moteur Excel (.XLSX 6 Feuilles) &amp; PDF A4 + Partage Android</span>
+          </div>
+          <h2 className="text-base font-bold text-slate-900">
+            Import / Export Excel Multi-Feuilles &amp; Synthèse Parc PDF
+          </h2>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Génère un classeur Excel natif à 6 feuilles (
+            <code className="font-mono">Machines</code>,{' '}
+            <code className="font-mono">Zones_Usine</code>,{' '}
+            <code className="font-mono">Interventions</code>,{' '}
+            <code className="font-mono">Stock_PDR_eClass</code>,{' '}
+            <code className="font-mono">Gammes_PM</code>,{' '}
+            <code className="font-mono">Pointage_Tech</code>) ou un rapport PDF A4 partageable
+            directement via la feuille système Android (Drive, WhatsApp, Quick Share / Wi-Fi).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#047857] hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span>Télécharger Excel (.xlsx — 6 feuilles)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShareExcelAndroid}
+            className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0369A1] hover:bg-[#0284C7] active:scale-[0.98] text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span>Partager Excel (Android / Drive / WhatsApp)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportAndShareFleetPdf}
+            className="min-h-[46px] px-4 py-2.5 rounded-2xl border border-sky-200 bg-sky-50 hover:bg-sky-100 active:scale-[0.98] text-[#0369A1] text-xs font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>Exporter &amp; Partager Synthèse Parc PDF (A4)</span>
+          </button>
+
+          <div>
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleExcelFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => excelInputRef.current?.click()}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 bg-[#F2F4F7] hover:bg-slate-200/70 active:scale-[0.98] text-slate-800 text-xs font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <Upload className="w-4 h-4 text-[#047857] shrink-0" />
+              <span>Importer Fichier Excel / CSV (.xlsx, .csv)</span>
+            </button>
+          </div>
+        </div>
+      </motion.div>
+
       {/* One UI Grouped Block 0: Native PWA Experience, Hardware Sensors & OS Notifications */}
       <motion.div
         initial={{ opacity: 0, y: 14 }}
@@ -578,7 +821,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
               <span>Permissions &amp; Stockage Local Android / iOS</span>
             </div>
             <h2 className="text-base font-bold text-slate-900">
-              Persistance Hors-Ligne ({storageBackend} v3)
+              Persistance Hors-Ligne ({storageBackend} v4)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
               {storageDiagnostics.persisted ? (
@@ -588,9 +831,10 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 </span>
               ) : (
                 <span>
-                  Stockage local atomique actif avec migration de schéma v1 → v2 → v3 (machines,
-                  fiches ISO 14224, magasin eCl@ss, journal d’audit). L’autorisation persistante
-                  protège IndexedDB contre l’éviction automatique par le navigateur mobile.
+                  Stockage local atomique actif avec migration de schéma v1 → v2 → v3 → v4 (machines,
+                  zones usine, fiches ISO 14224, magasin eCl@ss, PDF binaires, carnet savoir-faire,
+                  pointage &amp; journal d’audit). L’autorisation persistante protège IndexedDB contre
+                  l’éviction automatique par le navigateur mobile.
                 </span>
               )}
             </p>

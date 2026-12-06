@@ -1,24 +1,51 @@
 import {
   AuditLogEntry,
   EngineeringRecord,
+  LocalPeerSyncConfig,
   Machine,
+  MachineDocumentMeta,
+  MachineDocumentRecord,
+  PlantZone,
   SparePartCatalogueItem,
+  TechKnowledgeNote,
+  TechnicianProfile,
+  WorkShiftLog,
 } from '../domain/types';
 import { SEED_MACHINES, SEED_RECORDS } from '../domain/seedData';
 import { createAuditLogEntry } from '../domain/ledgerLogic';
 import { INITIAL_SPARE_PARTS_CATALOGUE } from '../domain/isoCatalog';
+import {
+  DEFAULT_LOCAL_SYNC_CONFIG,
+  DEFAULT_TECHNICIAN_PROFILE,
+  generatePersistentDeviceId,
+  SEED_TECH_NOTES,
+  SEED_WORK_LOGS,
+  SEED_ZONES,
+} from '../domain/profileAndZonesLogic';
 
 const DB_NAME = 'gmao_field_ledger_idb_v2';
-const DB_VERSION = 3; // v1 -> v2 (audit + status index) -> v3 (eCl@ss spare_parts store)
+// v1 -> v2 (audit + status index) -> v3 (eCl@ss spare_parts) -> v4 (zones, tech_notes, work_logs, profile, documents)
+const DB_VERSION = 4;
+
 const STORE_MACHINES = 'machines';
 const STORE_RECORDS = 'records';
 const STORE_AUDIT = 'audit_logs';
 const STORE_SPARE_PARTS = 'spare_parts';
+const STORE_ZONES = 'zones';
+const STORE_TECH_NOTES = 'tech_notes';
+const STORE_WORK_LOGS = 'work_logs';
+const STORE_PROFILE = 'profile';
+const STORE_DOCUMENTS = 'documents';
 
 const LS_MACHINES_KEY = 'gmao_eng_machines_v2';
 const LS_RECORDS_KEY = 'gmao_eng_records_v2';
 const LS_AUDIT_KEY = 'gmao_eng_audit_v2';
 const LS_SPARE_PARTS_KEY = 'gmao_spare_parts_catalogue_v2';
+const LS_ZONES_KEY = 'gmao_plant_zones_v4';
+const LS_TECH_NOTES_KEY = 'gmao_tech_notes_v4';
+const LS_WORK_LOGS_KEY = 'gmao_work_logs_v4';
+const LS_PROFILE_KEY = 'gmao_tech_profile_v4';
+const LS_LOCAL_SYNC_KEY = 'gmao_local_sync_cfg_v4';
 const LS_SEEDED_KEY = 'gmao_eng_seeded_v2';
 const MAX_LOCALSTORAGE_MIRROR_BYTES = 2 * 1024 * 1024; // 2 MB safety ceiling
 
@@ -29,6 +56,20 @@ export interface PersistentStorageDiagnostics {
   supported: boolean;
   usageBytes: number;
   quotaBytes: number;
+}
+
+export interface FullLedgerSnapshot {
+  machines: Machine[];
+  records: EngineeringRecord[];
+  auditLogs: AuditLogEntry[];
+  spareParts: SparePartCatalogueItem[];
+  zones: PlantZone[];
+  techNotes: TechKnowledgeNote[];
+  workLogs: WorkShiftLog[];
+  profile: TechnicianProfile;
+  localSyncConfig: LocalPeerSyncConfig;
+  documentsMeta: MachineDocumentMeta[];
+  backend: StorageBackendType;
 }
 
 let writeQueue: Promise<StorageBackendType> = Promise.resolve('IndexedDB');
@@ -78,6 +119,28 @@ function openDatabase(): Promise<IDBDatabase> {
           spareStore.createIndex('by_domain', 'domainPrefix', { unique: false });
         }
       }
+
+      // Migration v3 -> v4: Plant Zones, Tech Knowledge Notes, Work Shift Logs, Profile/Sync, Binary PDF Documents
+      if (oldVersion < 4) {
+        if (!db.objectStoreNames.contains(STORE_ZONES)) {
+          db.createObjectStore(STORE_ZONES, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_TECH_NOTES)) {
+          const notesStore = db.createObjectStore(STORE_TECH_NOTES, { keyPath: 'id' });
+          notesStore.createIndex('by_category', 'category', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_WORK_LOGS)) {
+          const logsStore = db.createObjectStore(STORE_WORK_LOGS, { keyPath: 'id' });
+          logsStore.createIndex('by_date', 'date', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_PROFILE)) {
+          db.createObjectStore(STORE_PROFILE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_DOCUMENTS)) {
+          const docsStore = db.createObjectStore(STORE_DOCUMENTS, { keyPath: 'id' });
+          docsStore.createIndex('by_machine', 'machineId', { unique: false });
+        }
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -99,44 +162,86 @@ function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
   });
 }
 
+function extractDocumentMeta(doc: MachineDocumentRecord): MachineDocumentMeta {
+  const ts = doc.uploadedAt || doc.createdAt || new Date().toISOString();
+  return {
+    id: doc.id,
+    machineId: doc.machineId,
+    fileName: doc.fileName,
+    mimeType: doc.mimeType,
+    sizeBytes: doc.sizeBytes,
+    pageCount: doc.pageCount,
+    category: doc.category,
+    title: doc.title,
+    extractedSnippet: doc.extractedSnippet || doc.extractedTextSnippet,
+    extractedTextSnippet: doc.extractedTextSnippet || doc.extractedSnippet,
+    uploadedBy: doc.uploadedBy,
+    createdAt: doc.createdAt || ts,
+    uploadedAt: doc.uploadedAt || ts,
+  };
+}
+
 /**
- * Atomically replaces `machines`, `records`, `audit_logs`, and `spare_parts`
- * inside a single readwrite IndexedDB transaction.
+ * Atomically replaces all structured ledger stores (keeping binary `documents` untouched!).
  */
-function replaceAllStoresAtomic(
+function replaceStructuredStoresAtomic(
   db: IDBDatabase,
-  machines: ReadonlyArray<Machine>,
-  records: ReadonlyArray<EngineeringRecord>,
-  auditLogs: ReadonlyArray<AuditLogEntry>,
-  spareParts: ReadonlyArray<SparePartCatalogueItem>
+  payload: {
+    machines: ReadonlyArray<Machine>;
+    records: ReadonlyArray<EngineeringRecord>;
+    auditLogs: ReadonlyArray<AuditLogEntry>;
+    spareParts: ReadonlyArray<SparePartCatalogueItem>;
+    zones: ReadonlyArray<PlantZone>;
+    techNotes: ReadonlyArray<TechKnowledgeNote>;
+    workLogs: ReadonlyArray<WorkShiftLog>;
+    profile: TechnicianProfile;
+    localSyncConfig: LocalPeerSyncConfig;
+  }
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const storeNames = [STORE_MACHINES, STORE_RECORDS, STORE_AUDIT, STORE_SPARE_PARTS];
+    const storeNames = [
+      STORE_MACHINES,
+      STORE_RECORDS,
+      STORE_AUDIT,
+      STORE_SPARE_PARTS,
+      STORE_ZONES,
+      STORE_TECH_NOTES,
+      STORE_WORK_LOGS,
+      STORE_PROFILE,
+    ];
     const tx = db.transaction(storeNames, 'readwrite');
+
     const machineStore = tx.objectStore(STORE_MACHINES);
-    const recordStore = tx.objectStore(STORE_RECORDS);
-    const auditStore = tx.objectStore(STORE_AUDIT);
-    const spareStore = tx.objectStore(STORE_SPARE_PARTS);
-
     machineStore.clear();
-    for (const machine of machines) {
-      machineStore.put(machine);
-    }
+    for (const machine of payload.machines) machineStore.put(machine);
 
+    const recordStore = tx.objectStore(STORE_RECORDS);
     recordStore.clear();
-    for (const record of records) {
-      recordStore.put(record);
-    }
+    for (const record of payload.records) recordStore.put(record);
 
+    const auditStore = tx.objectStore(STORE_AUDIT);
     auditStore.clear();
-    for (const entry of auditLogs) {
-      auditStore.put(entry);
-    }
+    for (const entry of payload.auditLogs) auditStore.put(entry);
 
+    const spareStore = tx.objectStore(STORE_SPARE_PARTS);
     spareStore.clear();
-    for (const part of spareParts) {
-      spareStore.put(part);
-    }
+    for (const part of payload.spareParts) spareStore.put(part);
+
+    const zoneStore = tx.objectStore(STORE_ZONES);
+    zoneStore.clear();
+    for (const z of payload.zones) zoneStore.put(z);
+
+    const noteStore = tx.objectStore(STORE_TECH_NOTES);
+    noteStore.clear();
+    for (const n of payload.techNotes) noteStore.put(n);
+
+    const workStore = tx.objectStore(STORE_WORK_LOGS);
+    workStore.clear();
+    for (const w of payload.workLogs) workStore.put(w);
+
+    const profileStore = tx.objectStore(STORE_PROFILE);
+    profileStore.put(payload.profile);
+    profileStore.put(payload.localSyncConfig);
 
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error('Erreur transaction atomique IndexedDB'));
@@ -144,19 +249,39 @@ function replaceAllStoresAtomic(
   });
 }
 
-function mirrorToLocalStorage(
-  machines: ReadonlyArray<Machine>,
-  records: ReadonlyArray<EngineeringRecord>,
-  auditLogs: ReadonlyArray<AuditLogEntry>,
-  spareParts: ReadonlyArray<SparePartCatalogueItem>
-): void {
+function mirrorToLocalStorage(payload: {
+  machines: ReadonlyArray<Machine>;
+  records: ReadonlyArray<EngineeringRecord>;
+  auditLogs: ReadonlyArray<AuditLogEntry>;
+  spareParts: ReadonlyArray<SparePartCatalogueItem>;
+  zones?: ReadonlyArray<PlantZone>;
+  techNotes?: ReadonlyArray<TechKnowledgeNote>;
+  workLogs?: ReadonlyArray<WorkShiftLog>;
+  profile?: TechnicianProfile;
+  localSyncConfig?: LocalPeerSyncConfig;
+}): void {
   try {
-    const mJson = JSON.stringify(machines);
-    const rJson = JSON.stringify(records);
-    const aJson = JSON.stringify(auditLogs.slice(0, 250));
-    const sJson = JSON.stringify(spareParts);
-    const totalBytes = mJson.length + rJson.length + aJson.length + sJson.length;
-    // Avoid blocking the main thread or hitting quota on large datasets; IndexedDB remains authoritative
+    const mJson = JSON.stringify(payload.machines);
+    const rJson = JSON.stringify(payload.records);
+    const aJson = JSON.stringify(payload.auditLogs.slice(0, 250));
+    const sJson = JSON.stringify(payload.spareParts);
+    const zJson = JSON.stringify(payload.zones || []);
+    const nJson = JSON.stringify(payload.techNotes || []);
+    const wJson = JSON.stringify(payload.workLogs || []);
+    const pJson = payload.profile ? JSON.stringify(payload.profile) : '';
+    const cJson = payload.localSyncConfig ? JSON.stringify(payload.localSyncConfig) : '';
+
+    const totalBytes =
+      mJson.length +
+      rJson.length +
+      aJson.length +
+      sJson.length +
+      zJson.length +
+      nJson.length +
+      wJson.length +
+      pJson.length +
+      cJson.length;
+
     if (totalBytes > MAX_LOCALSTORAGE_MIRROR_BYTES) {
       localStorage.setItem(LS_SEEDED_KEY, 'true');
       return;
@@ -165,43 +290,111 @@ function mirrorToLocalStorage(
     localStorage.setItem(LS_RECORDS_KEY, rJson);
     localStorage.setItem(LS_AUDIT_KEY, aJson);
     localStorage.setItem(LS_SPARE_PARTS_KEY, sJson);
+    if (payload.zones) localStorage.setItem(LS_ZONES_KEY, zJson);
+    if (payload.techNotes) localStorage.setItem(LS_TECH_NOTES_KEY, nJson);
+    if (payload.workLogs) localStorage.setItem(LS_WORK_LOGS_KEY, wJson);
+    if (payload.profile) localStorage.setItem(LS_PROFILE_KEY, pJson);
+    if (payload.localSyncConfig) localStorage.setItem(LS_LOCAL_SYNC_KEY, cJson);
     localStorage.setItem(LS_SEEDED_KEY, 'true');
   } catch {
     // Ignore storage quota errors on mirror when IndexedDB is primary
   }
 }
 
-function readLegacySparePartsFromLocalStorage(): SparePartCatalogueItem[] | null {
+function readJsonFromLs<T>(key: string): T | null {
   try {
-    const raw = localStorage.getItem(LS_SPARE_PARTS_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    const valid = parsed.filter(
-      (p): p is SparePartCatalogueItem =>
-        Boolean(p && typeof p === 'object' && typeof p.sku === 'string' && p.sku.trim())
-    );
-    return valid.length > 0 ? valid : null;
+    return JSON.parse(raw) as T;
   } catch {
     return null;
   }
 }
 
-function readValidatedLocalStorageFallback(): {
-  machines: Machine[];
-  records: EngineeringRecord[];
-  auditLogs: AuditLogEntry[];
-  spareParts: SparePartCatalogueItem[];
-} | null {
-  try {
-    const lsM = localStorage.getItem(LS_MACHINES_KEY);
-    const lsR = localStorage.getItem(LS_RECORDS_KEY);
-    const lsA = localStorage.getItem(LS_AUDIT_KEY);
-    if (!lsM || !lsR) return null;
+function readLegacySparePartsFromLocalStorage(): SparePartCatalogueItem[] | null {
+  const parsed = readJsonFromLs<unknown>(LS_SPARE_PARTS_KEY);
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const valid = parsed.filter(
+    (p): p is SparePartCatalogueItem =>
+      Boolean(p && typeof p === 'object' && typeof (p as SparePartCatalogueItem).sku === 'string')
+  );
+  return valid.length > 0 ? valid : null;
+}
 
-    const parsedM = JSON.parse(lsM);
-    const parsedR = JSON.parse(lsR);
-    const parsedA = lsA ? JSON.parse(lsA) : [];
+function normalizeTechnicianProfile(raw: unknown): TechnicianProfile {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_TECHNICIAN_PROFILE,
+      deviceId: generatePersistentDeviceId(),
+    };
+  }
+  const src = raw as Partial<TechnicianProfile>;
+  return {
+    ...DEFAULT_TECHNICIAN_PROFILE,
+    ...src,
+    id: 'technician_profile',
+    fullName: typeof src.fullName === 'string' && src.fullName.trim() ? src.fullName : DEFAULT_TECHNICIAN_PROFILE.fullName,
+    employeeId: typeof src.employeeId === 'string' && src.employeeId.trim() ? src.employeeId : DEFAULT_TECHNICIAN_PROFILE.employeeId,
+    role: typeof src.role === 'string' && src.role.trim() ? src.role : DEFAULT_TECHNICIAN_PROFILE.role,
+    department: typeof src.department === 'string' && src.department.trim() ? src.department : DEFAULT_TECHNICIAN_PROFILE.department,
+    companyName: typeof src.companyName === 'string' && src.companyName.trim() ? src.companyName : DEFAULT_TECHNICIAN_PROFILE.companyName,
+    assignedZoneCode: typeof src.assignedZoneCode === 'string' && src.assignedZoneCode.trim() ? src.assignedZoneCode : DEFAULT_TECHNICIAN_PROFILE.assignedZoneCode,
+    shiftLabel: typeof src.shiftLabel === 'string' ? src.shiftLabel : DEFAULT_TECHNICIAN_PROFILE.shiftLabel,
+    standardDailyHours: typeof src.standardDailyHours === 'number' && Number.isFinite(src.standardDailyHours) ? src.standardDailyHours : DEFAULT_TECHNICIAN_PROFILE.standardDailyHours,
+    certifications: Array.isArray(src.certifications) ? src.certifications.filter((c): c is string => typeof c === 'string') : [...DEFAULT_TECHNICIAN_PROFILE.certifications],
+    deviceId: typeof src.deviceId === 'string' && src.deviceId.trim() ? src.deviceId : generatePersistentDeviceId(),
+    deviceAlias: typeof src.deviceAlias === 'string' && src.deviceAlias.trim() ? src.deviceAlias : DEFAULT_TECHNICIAN_PROFILE.deviceAlias,
+  };
+}
+
+function normalizeLocalSyncConfig(raw: unknown): LocalPeerSyncConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_LOCAL_SYNC_CONFIG };
+  }
+  const src = raw as Partial<LocalPeerSyncConfig>;
+  const resolvedIp =
+    (typeof src.lanHostIp === 'string' && src.lanHostIp.trim()) ||
+    (typeof src.localHostIp === 'string' && src.localHostIp.trim()) ||
+    DEFAULT_LOCAL_SYNC_CONFIG.lanHostIp;
+  const resolvedPort =
+    typeof src.lanPort === 'number' && Number.isFinite(src.lanPort)
+      ? src.lanPort
+      : typeof src.port === 'number' && Number.isFinite(src.port)
+      ? src.port
+      : DEFAULT_LOCAL_SYNC_CONFIG.lanPort;
+  const resolvedSubPath =
+    (typeof src.ftpSubPath === 'string' && src.ftpSubPath.trim()) ||
+    (typeof src.ftpRootPath === 'string' && src.ftpRootPath.trim()) ||
+    DEFAULT_LOCAL_SYNC_CONFIG.ftpSubPath;
+
+  return {
+    ...DEFAULT_LOCAL_SYNC_CONFIG,
+    ...src,
+    id: 'local_sync_config',
+    mode:
+      src.mode === 'OFFLINE_ONLY' || src.mode === 'LAN_WIFI_HTTP' || src.mode === 'LAN_FTP_LOCAL'
+        ? src.mode
+        : DEFAULT_LOCAL_SYNC_CONFIG.mode,
+    lanHostIp: resolvedIp,
+    lanPort: resolvedPort,
+    ftpSubPath: resolvedSubPath,
+    autoSyncOnWifi:
+      typeof src.autoSyncOnWifi === 'boolean'
+        ? src.autoSyncOnWifi
+        : Boolean(src.autoBroadcastAlertsOnLan ?? DEFAULT_LOCAL_SYNC_CONFIG.autoSyncOnWifi),
+    trustedPeers: Array.isArray(src.trustedPeers)
+      ? src.trustedPeers
+      : [...DEFAULT_LOCAL_SYNC_CONFIG.trustedPeers],
+  };
+}
+
+function readValidatedLocalStorageFallback(): Omit<
+  FullLedgerSnapshot,
+  'backend' | 'documentsMeta'
+> | null {
+  try {
+    const parsedM = readJsonFromLs<unknown>(LS_MACHINES_KEY);
+    const parsedR = readJsonFromLs<unknown>(LS_RECORDS_KEY);
     if (!Array.isArray(parsedM) || !Array.isArray(parsedR)) return null;
 
     const validMachines = parsedM.filter(
@@ -211,6 +404,7 @@ function readValidatedLocalStorageFallback(): {
       (r): r is EngineeringRecord =>
         Boolean(r && typeof r === 'object' && r.id && r.machineId && r.title)
     );
+    const parsedA = readJsonFromLs<unknown>(LS_AUDIT_KEY);
     const validAudit = Array.isArray(parsedA)
       ? parsedA.filter(
           (a): a is AuditLogEntry => Boolean(a && typeof a === 'object' && a.id && a.summary)
@@ -218,21 +412,31 @@ function readValidatedLocalStorageFallback(): {
       : [];
     const validSpareParts =
       readLegacySparePartsFromLocalStorage() || [...INITIAL_SPARE_PARTS_CATALOGUE];
+    const zones = readJsonFromLs<PlantZone[]>(LS_ZONES_KEY) || [...SEED_ZONES];
+    const techNotes =
+      readJsonFromLs<TechKnowledgeNote[]>(LS_TECH_NOTES_KEY) || [...SEED_TECH_NOTES];
+    const workLogs = readJsonFromLs<WorkShiftLog[]>(LS_WORK_LOGS_KEY) || [...SEED_WORK_LOGS];
+    const profile = normalizeTechnicianProfile(readJsonFromLs<TechnicianProfile>(LS_PROFILE_KEY));
+    const localSyncConfig = normalizeLocalSyncConfig(
+      readJsonFromLs<LocalPeerSyncConfig>(LS_LOCAL_SYNC_KEY)
+    );
 
     return {
       machines: validMachines,
       records: validRecords,
       auditLogs: validAudit,
       spareParts: validSpareParts,
+      zones,
+      techNotes,
+      workLogs,
+      profile,
+      localSyncConfig,
     };
   } catch {
     return null;
   }
 }
 
-/**
- * Ensures default template SKUs added in schema v2.2 are present in existing seeded catalogues.
- */
 function ensureSeedTemplateSkusPresent(
   parts: SparePartCatalogueItem[]
 ): { parts: SparePartCatalogueItem[]; changed: boolean } {
@@ -249,10 +453,6 @@ function ensureSeedTemplateSkusPresent(
   return { parts: [...parts, ...missingDefaults], changed: true };
 }
 
-/**
- * Requests Android / Chromium Persistent Storage permission so IndexedDB data
- * is protected from automatic OS storage eviction when installed as a PWA.
- */
 export async function requestAndInspectPersistentStorage(): Promise<PersistentStorageDiagnostics> {
   if (typeof navigator === 'undefined' || !navigator.storage) {
     return { persisted: false, supported: false, usageBytes: 0, quotaBytes: 0 };
@@ -282,12 +482,7 @@ export async function requestAndInspectPersistentStorage(): Promise<PersistentSt
     // Ignore estimate failure
   }
 
-  return {
-    persisted,
-    supported: true,
-    usageBytes,
-    quotaBytes,
-  };
+  return { persisted, supported: true, usageBytes, quotaBytes };
 }
 
 const INITIAL_SEED_AUDIT: AuditLogEntry[] = [
@@ -307,22 +502,51 @@ const INITIAL_SEED_AUDIT: AuditLogEntry[] = [
   }),
 ];
 
-export async function loadLedgerData(): Promise<{
-  machines: Machine[];
-  records: EngineeringRecord[];
-  auditLogs: AuditLogEntry[];
-  spareParts: SparePartCatalogueItem[];
+export interface LoadLedgerProgressEvent {
+  stage: 'STORAGE_OPEN' | 'DATA_HYDRATED';
   backend: StorageBackendType;
-}> {
+  machineCount?: number;
+  recordCount?: number;
+  sparePartCount?: number;
+  auditCount?: number;
+}
+
+export async function loadLedgerData(
+  onProgress?: (event: LoadLedgerProgressEvent) => void
+): Promise<FullLedgerSnapshot> {
   let db: IDBDatabase | null = null;
   try {
     db = await openDatabase();
-    let [machines, records, auditLogs, spareParts] = await Promise.all([
+    onProgress?.({ stage: 'STORAGE_OPEN', backend: 'IndexedDB' });
+
+    let [
+      machines,
+      records,
+      auditLogs,
+      spareParts,
+      zones,
+      techNotes,
+      workLogs,
+      profileEntries,
+      documentRecords,
+    ] = await Promise.all([
       readAllFromStore<Machine>(db, STORE_MACHINES),
       readAllFromStore<EngineeringRecord>(db, STORE_RECORDS),
       readAllFromStore<AuditLogEntry>(db, STORE_AUDIT),
       readAllFromStore<SparePartCatalogueItem>(db, STORE_SPARE_PARTS),
+      readAllFromStore<PlantZone>(db, STORE_ZONES),
+      readAllFromStore<TechKnowledgeNote>(db, STORE_TECH_NOTES),
+      readAllFromStore<WorkShiftLog>(db, STORE_WORK_LOGS),
+      readAllFromStore<TechnicianProfile | LocalPeerSyncConfig>(db, STORE_PROFILE),
+      readAllFromStore<MachineDocumentRecord>(db, STORE_DOCUMENTS),
     ]);
+
+    let profile = profileEntries.find(
+      (e): e is TechnicianProfile => e.id === 'technician_profile'
+    );
+    let localSyncConfig = profileEntries.find(
+      (e): e is LocalPeerSyncConfig => e.id === 'local_sync_config'
+    );
 
     const alreadySeeded = localStorage.getItem(LS_SEEDED_KEY) === 'true';
     let needsPersist = false;
@@ -334,11 +558,24 @@ export async function loadLedgerData(): Promise<{
         records = fallback.records;
         auditLogs = fallback.auditLogs.length > 0 ? fallback.auditLogs : [...INITIAL_SEED_AUDIT];
         spareParts = fallback.spareParts;
+        zones = fallback.zones;
+        techNotes = fallback.techNotes;
+        workLogs = fallback.workLogs;
+        profile = fallback.profile;
+        localSyncConfig = fallback.localSyncConfig;
       } else {
         machines = [...SEED_MACHINES];
         records = [...SEED_RECORDS];
         auditLogs = [...INITIAL_SEED_AUDIT];
         spareParts = [...INITIAL_SPARE_PARTS_CATALOGUE];
+        zones = [...SEED_ZONES];
+        techNotes = [...SEED_TECH_NOTES];
+        workLogs = [...SEED_WORK_LOGS];
+        profile = {
+          ...DEFAULT_TECHNICIAN_PROFILE,
+          deviceId: generatePersistentDeviceId(),
+        };
+        localSyncConfig = { ...DEFAULT_LOCAL_SYNC_CONFIG };
       }
       needsPersist = true;
     } else {
@@ -347,7 +584,6 @@ export async function loadLedgerData(): Promise<{
         needsPersist = true;
       }
       if (spareParts.length === 0) {
-        // Migrate legacy v2 localStorage spare parts into IndexedDB v3 store
         spareParts =
           readLegacySparePartsFromLocalStorage() || [...INITIAL_SPARE_PARTS_CATALOGUE];
         needsPersist = true;
@@ -358,7 +594,31 @@ export async function loadLedgerData(): Promise<{
         needsPersist = true;
       }
 
-      // Seamless migration for existing v2 sessions to include the October 2026 archive seed record
+      // Seamless v3 -> v4 upgrade: seed new stores if empty on first v4 launch
+      if (zones.length === 0) {
+        zones = readJsonFromLs<PlantZone[]>(LS_ZONES_KEY) || [...SEED_ZONES];
+        needsPersist = true;
+      }
+      if (techNotes.length === 0) {
+        techNotes =
+          readJsonFromLs<TechKnowledgeNote[]>(LS_TECH_NOTES_KEY) || [...SEED_TECH_NOTES];
+        needsPersist = true;
+      }
+      if (workLogs.length === 0) {
+        workLogs = readJsonFromLs<WorkShiftLog[]>(LS_WORK_LOGS_KEY) || [...SEED_WORK_LOGS];
+        needsPersist = true;
+      }
+      if (!profile) {
+        profile = normalizeTechnicianProfile(readJsonFromLs<TechnicianProfile>(LS_PROFILE_KEY));
+        needsPersist = true;
+      }
+      if (!localSyncConfig) {
+        localSyncConfig = normalizeLocalSyncConfig(
+          readJsonFromLs<LocalPeerSyncConfig>(LS_LOCAL_SYNC_KEY)
+        );
+        needsPersist = true;
+      }
+
       const octSeed = SEED_RECORDS.find((r) => r.id === 'r_poi04_oct_prev');
       if (
         octSeed &&
@@ -370,49 +630,128 @@ export async function loadLedgerData(): Promise<{
       }
     }
 
+    const finalProfile = normalizeTechnicianProfile(profile);
+    const finalSync = normalizeLocalSyncConfig(localSyncConfig);
+    if (
+      !localSyncConfig ||
+      localSyncConfig.lanHostIp !== finalSync.lanHostIp ||
+      !Array.isArray(localSyncConfig.trustedPeers)
+    ) {
+      needsPersist = true;
+    }
+
     if (needsPersist) {
-      await replaceAllStoresAtomic(db, machines, records, auditLogs, spareParts);
-      mirrorToLocalStorage(machines, records, auditLogs, spareParts);
+      await replaceStructuredStoresAtomic(db, {
+        machines,
+        records,
+        auditLogs,
+        spareParts,
+        zones,
+        techNotes,
+        workLogs,
+        profile: finalProfile,
+        localSyncConfig: finalSync,
+      });
+      mirrorToLocalStorage({
+        machines,
+        records,
+        auditLogs,
+        spareParts,
+        zones,
+        techNotes,
+        workLogs,
+        profile: finalProfile,
+        localSyncConfig: finalSync,
+      });
     }
 
     auditLogs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    workLogs.sort((a, b) => b.date.localeCompare(a.date));
+    const documentsMeta = documentRecords
+      .map(extractDocumentMeta)
+      .sort((a, b) =>
+        (b.uploadedAt || b.createdAt || '').localeCompare(a.uploadedAt || a.createdAt || '')
+      );
 
-    return { machines, records, auditLogs, spareParts, backend: 'IndexedDB' };
+    onProgress?.({
+      stage: 'DATA_HYDRATED',
+      backend: 'IndexedDB',
+      machineCount: machines.length,
+      recordCount: records.length,
+      sparePartCount: spareParts.length,
+      auditCount: auditLogs.length,
+    });
+
+    return {
+      machines,
+      records,
+      auditLogs,
+      spareParts,
+      zones,
+      techNotes,
+      workLogs,
+      profile: finalProfile,
+      localSyncConfig: finalSync,
+      documentsMeta,
+      backend: 'IndexedDB',
+    };
   } catch {
+    onProgress?.({ stage: 'STORAGE_OPEN', backend: 'localStorage' });
     const fallback = readValidatedLocalStorageFallback();
     if (fallback) {
       const upgraded = ensureSeedTemplateSkusPresent(fallback.spareParts);
+      onProgress?.({
+        stage: 'DATA_HYDRATED',
+        backend: 'localStorage',
+        machineCount: fallback.machines.length,
+        recordCount: fallback.records.length,
+        sparePartCount: upgraded.parts.length,
+        auditCount: fallback.auditLogs.length,
+      });
       return {
-        machines: fallback.machines,
-        records: fallback.records,
-        auditLogs: fallback.auditLogs,
+        ...fallback,
         spareParts: upgraded.parts,
+        documentsMeta: [],
         backend: 'localStorage',
       };
     }
 
-    const alreadySeeded = localStorage.getItem(LS_SEEDED_KEY) === 'true';
-    if (!alreadySeeded) {
-      mirrorToLocalStorage(
-        SEED_MACHINES,
-        SEED_RECORDS,
-        INITIAL_SEED_AUDIT,
-        INITIAL_SPARE_PARTS_CATALOGUE
-      );
-      return {
-        machines: [...SEED_MACHINES],
-        records: [...SEED_RECORDS],
-        auditLogs: [...INITIAL_SEED_AUDIT],
-        spareParts: [...INITIAL_SPARE_PARTS_CATALOGUE],
-        backend: 'localStorage',
-      };
-    }
+    const defaultProfile: TechnicianProfile = {
+      ...DEFAULT_TECHNICIAN_PROFILE,
+      deviceId: generatePersistentDeviceId(),
+    };
+    const defaultSync: LocalPeerSyncConfig = { ...DEFAULT_LOCAL_SYNC_CONFIG };
 
+    mirrorToLocalStorage({
+      machines: SEED_MACHINES,
+      records: SEED_RECORDS,
+      auditLogs: INITIAL_SEED_AUDIT,
+      spareParts: INITIAL_SPARE_PARTS_CATALOGUE,
+      zones: SEED_ZONES,
+      techNotes: SEED_TECH_NOTES,
+      workLogs: SEED_WORK_LOGS,
+      profile: defaultProfile,
+      localSyncConfig: defaultSync,
+    });
+    onProgress?.({
+      stage: 'DATA_HYDRATED',
+      backend: 'localStorage',
+      machineCount: SEED_MACHINES.length,
+      recordCount: SEED_RECORDS.length,
+      sparePartCount: INITIAL_SPARE_PARTS_CATALOGUE.length,
+      auditCount: INITIAL_SEED_AUDIT.length,
+    });
     return {
-      machines: [],
-      records: [],
-      auditLogs: [],
+      machines: [...SEED_MACHINES],
+      records: [...SEED_RECORDS],
+      auditLogs: [...INITIAL_SEED_AUDIT],
       spareParts: [...INITIAL_SPARE_PARTS_CATALOGUE],
+      zones: [...SEED_ZONES],
+      techNotes: [...SEED_TECH_NOTES],
+      workLogs: [...SEED_WORK_LOGS],
+      profile: defaultProfile,
+      localSyncConfig: defaultSync,
+      documentsMeta: [],
       backend: 'localStorage',
     };
   } finally {
@@ -420,17 +759,22 @@ export async function loadLedgerData(): Promise<{
   }
 }
 
-async function performPersistLedgerData(
-  machines: ReadonlyArray<Machine>,
-  records: ReadonlyArray<EngineeringRecord>,
-  auditLogs: ReadonlyArray<AuditLogEntry>,
-  spareParts: ReadonlyArray<SparePartCatalogueItem>
-): Promise<StorageBackendType> {
-  mirrorToLocalStorage(machines, records, auditLogs, spareParts);
+async function performPersistLedgerData(payload: {
+  machines: ReadonlyArray<Machine>;
+  records: ReadonlyArray<EngineeringRecord>;
+  auditLogs: ReadonlyArray<AuditLogEntry>;
+  spareParts: ReadonlyArray<SparePartCatalogueItem>;
+  zones: ReadonlyArray<PlantZone>;
+  techNotes: ReadonlyArray<TechKnowledgeNote>;
+  workLogs: ReadonlyArray<WorkShiftLog>;
+  profile: TechnicianProfile;
+  localSyncConfig: LocalPeerSyncConfig;
+}): Promise<StorageBackendType> {
+  mirrorToLocalStorage(payload);
   let db: IDBDatabase | null = null;
   try {
     db = await openDatabase();
-    await replaceAllStoresAtomic(db, machines, records, auditLogs, spareParts);
+    await replaceStructuredStoresAtomic(db, payload);
     return 'IndexedDB';
   } catch {
     return 'localStorage';
@@ -439,20 +783,100 @@ async function performPersistLedgerData(
   }
 }
 
-/**
- * Serializes persistence operations so rapid consecutive UI edits always commit in order.
- */
 export function persistLedgerData(
   machines: ReadonlyArray<Machine>,
   records: ReadonlyArray<EngineeringRecord>,
   auditLogs: ReadonlyArray<AuditLogEntry> = [],
-  spareParts: ReadonlyArray<SparePartCatalogueItem> = INITIAL_SPARE_PARTS_CATALOGUE
+  spareParts: ReadonlyArray<SparePartCatalogueItem> = INITIAL_SPARE_PARTS_CATALOGUE,
+  extras?: {
+    zones?: ReadonlyArray<PlantZone>;
+    techNotes?: ReadonlyArray<TechKnowledgeNote>;
+    workLogs?: ReadonlyArray<WorkShiftLog>;
+    profile?: TechnicianProfile;
+    localSyncConfig?: LocalPeerSyncConfig;
+  }
 ): Promise<StorageBackendType> {
+  const fullPayload = {
+    machines,
+    records,
+    auditLogs,
+    spareParts,
+    zones: extras?.zones ?? SEED_ZONES,
+    techNotes: extras?.techNotes ?? SEED_TECH_NOTES,
+    workLogs: extras?.workLogs ?? SEED_WORK_LOGS,
+    profile: extras?.profile ?? DEFAULT_TECHNICIAN_PROFILE,
+    localSyncConfig: extras?.localSyncConfig ?? DEFAULT_LOCAL_SYNC_CONFIG,
+  };
   const nextWrite = writeQueue.then(
-    () => performPersistLedgerData(machines, records, auditLogs, spareParts),
-    () => performPersistLedgerData(machines, records, auditLogs, spareParts)
+    () => performPersistLedgerData(fullPayload),
+    () => performPersistLedgerData(fullPayload)
   );
   writeQueue = nextWrite;
   return nextWrite;
 }
 
+// ============================================================================
+// DEDICATED BINARY PDF DOCUMENT STORAGE (IndexedDB v4 `documents` store)
+// ============================================================================
+
+const inMemoryDocumentFallback = new Map<string, MachineDocumentRecord>();
+
+export async function saveMachineDocumentRecord(
+  doc: MachineDocumentRecord
+): Promise<MachineDocumentMeta> {
+  inMemoryDocumentFallback.set(doc.id, doc);
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(STORE_DOCUMENTS, 'readwrite');
+      tx.objectStore(STORE_DOCUMENTS).put(doc);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Erreur sauvegarde PDF'));
+    });
+  } catch {
+    // Fallback kept in session memory if IndexedDB is blocked
+  } finally {
+    db?.close();
+  }
+  return extractDocumentMeta(doc);
+}
+
+export async function loadMachineDocumentRecordById(
+  docId: string
+): Promise<MachineDocumentRecord | null> {
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDatabase();
+    const found = await new Promise<MachineDocumentRecord | null>((resolve, reject) => {
+      const tx = db!.transaction(STORE_DOCUMENTS, 'readonly');
+      const req = tx.objectStore(STORE_DOCUMENTS).get(docId);
+      req.onsuccess = () => resolve((req.result as MachineDocumentRecord) || null);
+      req.onerror = () => reject(req.error);
+    });
+    if (found) return found;
+  } catch {
+    // Fallback below
+  } finally {
+    db?.close();
+  }
+  return inMemoryDocumentFallback.get(docId) || null;
+}
+
+export async function deleteMachineDocumentRecord(docId: string): Promise<void> {
+  inMemoryDocumentFallback.delete(docId);
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(STORE_DOCUMENTS, 'readwrite');
+      tx.objectStore(STORE_DOCUMENTS).delete(docId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore if IDB unavailable
+  } finally {
+    db?.close();
+  }
+}

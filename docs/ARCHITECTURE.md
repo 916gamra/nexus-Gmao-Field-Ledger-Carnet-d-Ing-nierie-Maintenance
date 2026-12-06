@@ -29,6 +29,7 @@ The codebase strictly follows **Clean Modular Separation** with three non-negoti
     ├── domain/                          # Pure TypeScript business logic (ZERO DOM, 100% unit-tested)
     │   ├── types.ts                     # Canonical strict interfaces & union types
     │   ├── industrialCognition.ts       # 4-Pillar Deterministic Industrial Cognition Engine
+    │   ├── bootPipeline.ts              # Real multi-stage startup FSM & telemetry formatter
     │   ├── notificationEngine.ts        # Rule-based fleet alert synthesizer & read/dismiss state
     │   ├── en13306HoldLogic.ts          # Sub-Order FSM, MTTR vs MLD breakdown, BER >= 60% detector
     │   ├── preventiveCalendarLogic.ts   # Calendar (DAYS) & Meter (HOURS/CYCLES) scheduler + 42-day matrix
@@ -42,19 +43,19 @@ The codebase strictly follows **Clean Modular Separation** with three non-negoti
     │   ├── seedData.ts                  # Realistic industrial factory baseline dataset
     │   └── ledgerLogic.test.ts          # Comprehensive Node unit test suite (node:test)
     ├── hooks/                           # React state orchestration & browser integration
-    │   ├── useLedgerData.ts             # Transactional persistence to IndexedDB + automatic audit trail
-    │   ├── useRecordFilters.ts          # Memoized archive filtering & month extraction
-    │   ├── useTheme.ts                  # Light / Dark theme toggle + <meta name="theme-color"> sync
+    │   ├── useLedgerStore.ts            # Transactional persistence, real boot pipeline & audit trail
+    │   ├── useThemeMode.ts              # Light / Dark theme toggle + <meta name="theme-color"> sync
     │   ├── useLanguage.ts               # Bilingual FR / AR + document dir="rtl" / "ltr" sync
     │   └── useToast.ts                  # Auto-dismissing accessible status toast
     ├── storage/
-    │   └── ledgerStorage.ts             # IndexedDB primary engine + localStorage fallback + persistence check
+    │   └── db.ts                        # IndexedDB v3 primary engine + localStorage fallback + persistence check
     ├── utils/
     │   ├── backupCrypto.ts              # Zero-knowledge PBKDF2-SHA256 + AES-256-GCM encryption
-    │   └── nativeHardware.ts            # Haptics, QR payload parser, OS Notification API bridge
+    │   ├── nativeHardware.ts            # Haptics, QR payload parser & system bar theming
+    │   └── nativeNotifications.ts       # OS Notification API bridge for PWA alerts
     ├── pwa/
     │   ├── usePwaUpdate.ts              # Headless Service Worker update hook (feeds Notification Center)
-    │   └── usePwaInstall.ts             # beforeinstallprompt capture & standalone detection
+    │   └── usePWAInstall.ts             # beforeinstallprompt capture & standalone detection
     ├── i18n/
     │   └── translations.ts              # Strict parity FR / AR dictionary (verified by unit tests)
     └── components/                      # Modular UI components (Cockpit, Wizard, Sheets, Catalogs, A4 Print)
@@ -117,9 +118,10 @@ Flags any BOM node where `failureCount >= 2` **or** `(criticality === 'A' && fai
 
 ## 4. Persistence & Cryptographic Security
 
-### 4.1 IndexedDB Primary Store (`src/storage/ledgerStorage.ts`)
-- Stores the full ledger snapshot (`machines`, `records`, `spareParts`, `auditLogs`) inside IndexedDB object store `gmao_ledger_db`.
-- Gracefully falls back to `localStorage` if IndexedDB is blocked (e.g., restricted private browsing).
+### 4.1 IndexedDB Primary Store (`src/storage/db.ts`)
+- Stores the full ledger inside IndexedDB database `gmao_field_ledger_idb_v2` (schema `v3`) across 4 atomic object stores: `machines`, `records` (indexed by `machineId`, `date`, `status`), `audit_logs` (indexed by `timestamp`), and `spare_parts` (indexed by `domainPrefix`).
+- Serializes writes through a sequential promise queue (`writeQueue`) and atomically commits all 4 stores in a single `readwrite` transaction.
+- Gracefully falls back to `localStorage` if IndexedDB is blocked, and exposes real-time `onProgress` callbacks consumed by the Samsung One UI boot pipeline (`src/domain/bootPipeline.ts`).
 - Supports `navigator.storage.persist()` diagnostics to guard against mobile OS cache eviction.
 
 ### 4.2 Zero-Knowledge Backup Vault (`src/utils/backupCrypto.ts`)

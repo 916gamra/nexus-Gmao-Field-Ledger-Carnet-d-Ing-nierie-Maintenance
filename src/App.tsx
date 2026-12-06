@@ -26,6 +26,7 @@ import {
   loadCorrectiveCatalogState,
   saveCorrectiveCatalogState,
 } from './domain/correctiveCatalogLogic';
+import { formatTechnicianSignature } from './domain/profileAndZonesLogic';
 import { useOnlineStatus, usePWAInstall } from './pwa/usePWAInstall';
 import { useLedgerStore } from './hooks/useLedgerStore';
 import { useThemeMode } from './hooks/useThemeMode';
@@ -51,6 +52,8 @@ import {
   PreventiveSubTab,
 } from './components/PreventiveCatalogView';
 import { CorrectiveCatalogView } from './components/CorrectiveCatalogView';
+import { TechnicianToolboxView } from './components/TechnicianToolboxView';
+import { TechnicianProfileAdminView } from './components/TechnicianProfileAdminView';
 import { BackupView } from './components/BackupView';
 import { A4ReportSheet } from './components/A4ReportSheet';
 import { SplashScreen } from './components/SplashScreen';
@@ -90,6 +93,8 @@ function getInitialTabFromUrl(): ActiveTab {
     tab === 'components' ||
     tab === 'spares' ||
     tab === 'corrective_catalog' ||
+    tab === 'toolbox' ||
+    tab === 'profile' ||
     tab === 'stats' ||
     tab === 'backup'
   ) {
@@ -104,10 +109,17 @@ export default function App() {
     records,
     spareParts,
     auditLogs,
+    zones,
+    techNotes,
+    workLogs,
+    profile,
+    localSyncConfig,
+    documentsMeta,
     machineMap,
     storageBackend,
     storageDiagnostics,
     isLoaded,
+    bootState,
     refreshStorageDiagnostics,
     saveRecord,
     approveRecord,
@@ -120,6 +132,18 @@ export default function App() {
     addCustomPmPlanToMachine,
     completePmPlanOneTap,
     updateMachineOperatingHours,
+    saveZone,
+    deleteZone,
+    saveProfile,
+    saveLocalSyncConfig,
+    addWorkShiftLog,
+    deleteWorkShiftLog,
+    saveTechNote,
+    deleteTechNote,
+    uploadMachinePdfDocument,
+    removeMachinePdfDocument,
+    importPeerPacket,
+    importExcelBatch,
     importData,
     restoreSeedData,
   } = useLedgerStore();
@@ -174,6 +198,10 @@ export default function App() {
     useState<RecordFilterCriteria>(INITIAL_FILTERS);
 
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const technicianSignature = useMemo(
+    () => formatTechnicianSignature(profile),
+    [profile]
+  );
 
   const pmScheduleSummary = useMemo(
     () => collectFleetPmSchedule(machines, todayIso),
@@ -498,7 +526,7 @@ export default function App() {
         status: 'Opérationnel',
         downtime: '1h 00min',
         interventionDuration: '1h 00min',
-        technician: 'Youssef — Ingénieur Maintenance',
+        technician: technicianSignature,
         summary: `Intervention corrective suivant fiche réflexe ${pb.code}.`,
         rca: [
           {
@@ -524,7 +552,7 @@ export default function App() {
       setPreselectedMachineId(firstMachineId);
       setIsWizardOpen(true);
     },
-    [machines, records, todayIso]
+    [machines, records, technicianSignature, todayIso]
   );
 
   const handleApproveRecord = useCallback(
@@ -714,7 +742,7 @@ export default function App() {
         downtime:
           pm.machineCondition === 'SHUTDOWN' ? '0h 45min (Arrêt PM)' : '0h 00min',
         interventionDuration: '0h 45min',
-        technician: 'Youssef — Ingénieur Maintenance',
+        technician: technicianSignature,
         summary: `Exécution de la gamme préventive ${pm.taskCode} (${pm.isoActivity} · ${
           pm.strategy === 'CBM' ? 'Conditionnel CBM' : 'Systématique'
         }) sur l’assemblage IEC 81346 ${pm.bomNodeTag}.`,
@@ -753,7 +781,7 @@ export default function App() {
       setIsWizardOpen(true);
       showToast(`Gamme ${pm.taskCode} chargée dans l’assistant.`);
     },
-    [records, showToast, todayIso]
+    [records, showToast, technicianSignature, todayIso]
   );
 
   // Catalog mutators (persist to localStorage)
@@ -840,6 +868,10 @@ export default function App() {
       ? t('titleSpares')
       : activeTab === 'corrective_catalog'
       ? t('titleCorrectiveCatalog')
+      : activeTab === 'toolbox'
+      ? t('titleToolbox')
+      : activeTab === 'profile'
+      ? t('titleProfile')
       : activeTab === 'stats'
       ? t('titleStats')
       : t('titleBackup');
@@ -902,8 +934,8 @@ export default function App() {
       <div className="w-full max-w-[430px] min-h-dvh flex flex-col bg-[#F2F4F7] shadow-[0_0_60px_-15px_rgba(15,23,42,0.22)] relative">
         {showSplash && (
           <SplashScreen
-            isDataReady={isLoaded}
-            storageBackend={storageBackend}
+            bootState={bootState}
+            theme={theme}
             onComplete={() => setShowSplash(false)}
           />
         )}
@@ -937,7 +969,7 @@ export default function App() {
         {toastMessage && (
           <div
             role="status"
-            className="fixed bottom-[140px] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[398px] rounded-full bg-[#0F172A] text-white px-4 py-2.5 text-xs font-semibold shadow-xl flex items-center justify-between gap-2 no-print"
+            className="oneui-toast-banner fixed bottom-[140px] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[398px] rounded-full bg-[#0F172A] text-white px-4 py-2.5 text-xs font-semibold shadow-xl flex items-center justify-between gap-2 no-print"
           >
             <span className="truncate">{toastMessage}</span>
             <button
@@ -969,6 +1001,8 @@ export default function App() {
                   <span className="font-bold text-[#0369A1]">{records.length} fiches</span>
                   <span>·</span>
                   <span>{machines.length} mach.</span>
+                  <span>·</span>
+                  <span>{zones.length} zones</span>
                   <span>·</span>
                   <span>{spareParts.length} SKUs</span>
                   {isInstalled && <span>· PWA</span>}
@@ -1147,6 +1181,8 @@ export default function App() {
                     machines={machines}
                     records={records}
                     spareParts={spareParts}
+                    zones={zones}
+                    documentsMeta={documentsMeta}
                     activeDossierMachineId={activeDossierMachineId}
                     t={t}
                     onSelectDossierMachine={setActiveDossierMachineId}
@@ -1161,6 +1197,13 @@ export default function App() {
                         linkedRecordsCount: linkedCount,
                       });
                     }}
+                    onSaveZone={saveZone}
+                    onDeleteZone={async (zoneId) => {
+                      await deleteZone(zoneId);
+                    }}
+                    onUploadPdfDocument={uploadMachinePdfDocument}
+                    onDeletePdfDocument={removeMachinePdfDocument}
+                    onNotify={showToast}
                     onUpdateMachineMeter={handleUpdateMachineMeter}
                     onNewRecordForMachine={(mId) => handleOpenNewWizard(mId)}
                     onExecutePmPlan={handleExecutePmPlan}
@@ -1264,6 +1307,53 @@ export default function App() {
                 </motion.div>
               )}
 
+              {activeTab === 'toolbox' && (
+                <motion.div
+                  key="tab-toolbox"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <TechnicianToolboxView
+                    techNotes={techNotes}
+                    machines={machines}
+                    profile={profile}
+                    onSaveTechNote={saveTechNote}
+                    onDeleteTechNote={deleteTechNote}
+                    onNotify={showToast}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === 'profile' && (
+                <motion.div
+                  key="tab-profile"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <TechnicianProfileAdminView
+                    profile={profile}
+                    localSyncConfig={localSyncConfig}
+                    workLogs={workLogs}
+                    zones={zones}
+                    machines={machines}
+                    records={records}
+                    spareParts={spareParts}
+                    techNotes={techNotes}
+                    onSaveProfile={saveProfile}
+                    onSaveLocalSyncConfig={saveLocalSyncConfig}
+                    onAddWorkShiftLog={addWorkShiftLog}
+                    onDeleteWorkShiftLog={deleteWorkShiftLog}
+                    onImportPeerPacket={importPeerPacket}
+                    onRequestPersistentStorage={refreshStorageDiagnostics}
+                    onNotify={showToast}
+                  />
+                </motion.div>
+              )}
+
               {activeTab === 'backup' && (
                 <motion.div
                   key="tab-backup"
@@ -1277,12 +1367,16 @@ export default function App() {
                     records={records}
                     auditLogs={auditLogs}
                     spareParts={spareParts}
+                    zones={zones}
+                    workLogs={workLogs}
+                    profile={profile}
                     overduePmCount={overduePmBadgeCount}
                     storageBackend={storageBackend}
                     storageDiagnostics={storageDiagnostics}
                     onRequestPersistentStorage={refreshStorageDiagnostics}
                     onOpenQrScanner={() => setIsQrScannerOpen(true)}
                     onImportData={importData}
+                    onImportExcelBatch={importExcelBatch}
                     onRestoreSeedData={handleRestoreSeed}
                   />
                 </motion.div>
@@ -1352,7 +1446,7 @@ export default function App() {
           }}
         />
 
-        {/* CLEAN 4-CATALOG BOTTOM SHEET */}
+        {/* CLEAN 4-CATALOG + TOOLBOX & PROFILE BOTTOM SHEET */}
         <MobileNavigationSheet
           isOpen={isNavigationSheetOpen}
           activeTab={activeTab}
@@ -1360,6 +1454,7 @@ export default function App() {
           sparesCount={spareParts.length}
           pmPlansCount={pmPlansCount}
           correctiveCodesCount={correctiveCodesCount}
+          techNotesCount={techNotes.length}
           t={t}
           onClose={() => setIsNavigationSheetOpen(false)}
           onSelectCatalog={(tab) => {
@@ -1396,6 +1491,7 @@ export default function App() {
           initialRecord={editingRecord}
           initialRecordType={wizardInitialType}
           preselectedMachineId={preselectedMachineId}
+          defaultTechnicianSignature={technicianSignature}
           t={t}
           onSaveRecord={handleSaveRecord}
           onAddSparePart={(draft) => {
@@ -1454,6 +1550,7 @@ export default function App() {
             }
             machine={activePrintMachine}
             spareParts={spareParts}
+            companyName={profile.companyName}
             isModalOpen={isPrintModalOpen}
             onCloseModal={() => setIsPrintModalOpen(false)}
             onEditRecord={handleEditRecord}

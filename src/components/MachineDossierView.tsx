@@ -1,19 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
+  Eye,
+  FileText,
   Layers,
   Package,
   Play,
   Plus,
+  Share2,
   Sparkles,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   CriticalityClass,
   EngineeringRecord,
   Machine,
+  MachineDocCategory,
+  MachineDocumentMeta,
   MachinePmPlanItem,
   MachineSubSystemCode,
   SparePartCatalogueItem,
@@ -30,13 +37,17 @@ import {
   computeMachineHealthIndex,
   HEALTH_BAND_META,
 } from '../domain/industrialCognition';
+import { loadMachineDocumentRecordById } from '../storage/db';
+import { shareFilesOrTextNative } from '../platform/nativeBridge';
 import { OneUISelect, SelectOption } from './OneUISelect';
 import { RecordCard } from './RecordCard';
+import { PdfViewerModal } from './PdfViewerModal';
 
 interface MachineDossierViewProps {
   machine: Machine | undefined;
   records: ReadonlyArray<EngineeringRecord>;
   spareParts: ReadonlyArray<SparePartCatalogueItem>;
+  documentsMeta?: ReadonlyArray<MachineDocumentMeta>;
   onBack: () => void;
   onNewRecordForMachine: (machineId: string) => void;
   onExecutePmPlan?: (machine: Machine, pmPlan: MachinePmPlanItem) => void;
@@ -50,14 +61,36 @@ interface MachineDossierViewProps {
       criticality?: CriticalityClass;
     }
   ) => Promise<string | null>;
+  onUploadPdfDocument?: (params: {
+    machineId: string;
+    file: File;
+    category: MachineDocCategory;
+    customTitle?: string;
+  }) => Promise<MachineDocumentMeta>;
+  onDeletePdfDocument?: (docId: string) => Promise<void>;
   onOpenPrintModal: (record: EngineeringRecord) => void;
   onEditRecord: (record: EngineeringRecord) => void;
   onDuplicateRecord: (record: EngineeringRecord) => void;
   onDeleteRecord: (record: EngineeringRecord) => void;
   onApproveRecord?: (recordId: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
-type DossierSubTab = 'bom' | 'pm' | 'history';
+type DossierSubTab = 'bom' | 'pm' | 'history' | 'docs';
+
+const DOC_CATEGORY_LABELS: Record<MachineDocCategory, string> = {
+  SCHEMA_ELEC: 'Schéma Électrique',
+  SCHEMA_ELECTRIQUE: 'Schéma Électrique',
+  SCHEMA_HYD: 'Schéma Hydraulique / Pneumatique',
+  SCHEMA_HYDRAULIQUE: 'Schéma Hydraulique / Pneumatique',
+  MANUEL_OEM: 'Manuel Constructeur OEM',
+  PROCEDURE_LOTO: 'Procédure LOTO / Sécurité',
+  CONSIGNE_SEC: 'Notice Sécurité / LOTO',
+  NOTICE_SECURITE: 'Notice Sécurité / LOTO',
+  FICHE_TECH: 'Fiche Technique',
+  CATALOGUE_PDR: 'Catalogue Pièces Détachées',
+  AUTRE: 'Autre Document Technique',
+};
 
 const CRITICALITY_BADGES: Record<CriticalityClass, { label: string; className: string }> = {
   A: {
@@ -78,15 +111,19 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
   machine,
   records,
   spareParts,
+  documentsMeta = [],
   onBack,
   onNewRecordForMachine,
   onExecutePmPlan,
   onInstallTemplate,
+  onUploadPdfDocument,
+  onDeletePdfDocument,
   onOpenPrintModal,
   onEditRecord,
   onDuplicateRecord,
   onDeleteRecord,
   onApproveRecord,
+  onNotify,
 }) => {
   const [subTab, setSubTab] = useState<DossierSubTab>('bom');
   const [isTemplateDrawerOpen, setIsTemplateDrawerOpen] = useState(false);
@@ -96,6 +133,13 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
   const [customAssemblyName, setCustomAssemblyName] = useState('');
   const [customCriticality, setCustomCriticality] = useState<CriticalityClass>('A');
   const [customSpecs, setCustomSpecs] = useState<Record<string, string>>({});
+
+  // PDF upload & viewer state
+  const [docCategory, setDocCategory] = useState<MachineDocCategory>('SCHEMA_ELEC');
+  const [docCustomTitle, setDocCustomTitle] = useState('');
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [activeViewerDoc, setActiveViewerDoc] = useState<MachineDocumentMeta | null>(null);
+  const pdfFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedTemplate = useMemo(
     () =>
@@ -164,6 +208,47 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
 
   const bomNodes = machine.bomNodes || [];
   const pmPlans = machine.pmPlans || [];
+  const machineDocs = documentsMeta.filter((d) => d.machineId === machine.id);
+
+  const handlePdfFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUploadPdfDocument) return;
+    setIsUploadingPdf(true);
+    try {
+      const meta = await onUploadPdfDocument({
+        machineId: machine.id,
+        file,
+        category: docCategory,
+        customTitle: docCustomTitle.trim() || undefined,
+      });
+      setDocCustomTitle('');
+      onNotify?.(
+        `Document PDF « ${meta.title} » attaché à ${machine.code} (${meta.pageCount || 1} page(s)).`
+      );
+    } catch {
+      onNotify?.('Erreur lors de l’analyse ou de l’enregistrement du PDF.');
+    } finally {
+      setIsUploadingPdf(false);
+      if (pdfFileInputRef.current) pdfFileInputRef.current.value = '';
+    }
+  };
+
+  const handleShareMachinePdf = async (doc: MachineDocumentMeta) => {
+    const rec = await loadMachineDocumentRecordById(doc.id);
+    if (!rec?.blob) {
+      onNotify?.('Fichier PDF introuvable en cache.');
+      return;
+    }
+    const file = new File([rec.blob], doc.fileName || `${doc.title}.pdf`, {
+      type: 'application/pdf',
+    });
+    await shareFilesOrTextNative({
+      title: `[${machine.code}] ${doc.title}`,
+      text: `Document technique PDF (${DOC_CATEGORY_LABELS[doc.category]}) pour ${machine.code} — ${machine.name}`,
+      files: [file],
+    });
+    onNotify?.('Partage PDF déclenché.');
+  };
 
   const handleSelectTemplate = (tplId: string) => {
     setSelectedTemplateId(tplId);
@@ -327,9 +412,9 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
           </div>
         </div>
 
-        {/* 3-Pillar Sub-Navigation Bar */}
+        {/* 4-Pillar Sub-Navigation Bar */}
         <div
-          className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1.5 bg-[#F2F4F7] rounded-2xl"
+          className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F2F4F7] rounded-2xl"
           role="tablist"
           aria-label="Sections du dossier technique machine"
         >
@@ -338,14 +423,14 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
             role="tab"
             aria-selected={subTab === 'bom'}
             onClick={() => setSubTab('bom')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               subTab === 'bom'
                 ? 'bg-white text-[#0369A1] shadow-xs border border-sky-200/80'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Layers className="w-4 h-4 shrink-0" />
-            <span>1. Arborescence IEC 81346 &amp; BOM ({bomNodes.length})</span>
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>1. BOM IEC ({bomNodes.length})</span>
           </button>
 
           <button
@@ -353,14 +438,14 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
             role="tab"
             aria-selected={subTab === 'pm'}
             onClick={() => setSubTab('pm')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               subTab === 'pm'
                 ? 'bg-white text-[#047857] shadow-xs border border-emerald-200/80'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <CalendarClock className="w-4 h-4 shrink-0" />
-            <span>2. Gammes Préventives Héritées EN 13306 ({pmPlans.length})</span>
+            <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+            <span>2. Gammes PM ({pmPlans.length})</span>
           </button>
 
           <button
@@ -368,14 +453,29 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
             role="tab"
             aria-selected={subTab === 'history'}
             onClick={() => setSubTab('history')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               subTab === 'history'
                 ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Activity className="w-4 h-4 shrink-0" />
-            <span>3. Historique des Rapports ({machineRecords.length})</span>
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span>3. Historique ({machineRecords.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'docs'}
+            onClick={() => setSubTab('docs')}
+            className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              subTab === 'docs'
+                ? 'bg-white text-violet-700 shadow-xs border border-violet-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>4. Docs PDF ({machineDocs.length})</span>
           </button>
         </div>
       </div>
@@ -818,6 +918,160 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
           )}
         </div>
       )}
+
+      {/* TAB 4: Machine PDF Documents & Technical Schematics (IndexedDB v4 Binary Blobs) */}
+      {subTab === 'docs' && (
+        <div className="space-y-3.5">
+          <div className="bg-white border border-slate-900/[0.06] rounded-[24px] p-4 shadow-xs space-y-3">
+            <div>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-violet-700">
+                Documentation Technique &amp; Schémas Hors-Ligne (IndexedDB v4)
+              </span>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Joindre un fichier PDF à {machine.code} ({machine.name})
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Stocké localement sur le téléphone avec lecteur PDF intégré, extraction de texte et partage Android.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">
+                    Catégorie du document
+                  </span>
+                  <select
+                    value={docCategory}
+                    onChange={(e) => setDocCategory(e.target.value as MachineDocCategory)}
+                    className="mt-1 w-full px-2.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 bg-slate-50"
+                  >
+                    {(Object.keys(DOC_CATEGORY_LABELS) as MachineDocCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {DOC_CATEGORY_LABELS[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="text-[11px] font-bold text-slate-700">
+                    Titre personnalisé (optionnel)
+                  </span>
+                  <input
+                    type="text"
+                    value={docCustomTitle}
+                    onChange={(e) => setDocCustomTitle(e.target.value)}
+                    placeholder="Ex: Schéma Armoire 400V"
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-slate-50"
+                  />
+                </label>
+              </div>
+
+              <input
+                ref={pdfFileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={handlePdfFileSelected}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isUploadingPdf}
+                onClick={() => pdfFileInputRef.current?.click()}
+                className="w-full py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50"
+              >
+                <Upload className="w-4 h-4" />
+                {isUploadingPdf
+                  ? 'Analyse et indexation du PDF en cours...'
+                  : '+ Charger un fichier PDF pour cette machine'}
+              </button>
+            </div>
+          </div>
+
+          {machineDocs.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-[24px] p-6 text-center space-y-1.5">
+              <FileText className="w-7 h-7 text-slate-400 mx-auto" />
+              <p className="text-xs font-bold text-slate-700">
+                Aucun schéma ou manuel PDF attaché à {machine.code}.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Ajoutez les schémas électriques, hydrauliques ou manuels OEM pour les consulter hors-ligne sur le terrain.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {machineDocs.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="bg-white border border-slate-200 rounded-[22px] p-3.5 shadow-xs space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-900 text-[10px] font-extrabold">
+                          {DOC_CATEGORY_LABELS[doc.category]}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-slate-500">
+                          {doc.pageCount || 1} page(s) · {Math.max(1, Math.round(doc.sizeBytes / 1024))} Ko
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-extrabold text-slate-900 mt-1 truncate">
+                        {doc.title}
+                      </h4>
+                      <p className="text-[10px] text-slate-500">
+                        Fichier : {doc.fileName} · Ajouté par {doc.uploadedBy}
+                      </p>
+                    </div>
+                  </div>
+
+                  {doc.extractedSnippet && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] font-mono text-slate-700 line-clamp-2">
+                      {doc.extractedSnippet}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveViewerDoc(doc)}
+                      className="flex-1 py-2 px-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Lire le PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleShareMachinePdf(doc)}
+                      className="py-2 px-3 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-extrabold flex items-center justify-center gap-1"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Partager
+                    </button>
+                    {onDeletePdfDocument && (
+                      <button
+                        type="button"
+                        onClick={() => onDeletePdfDocument(doc.id)}
+                        className="p-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200"
+                        title="Supprimer ce PDF"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <PdfViewerModal
+        docMeta={activeViewerDoc}
+        machineCode={machine.code}
+        onClose={() => setActiveViewerDoc(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -7,11 +7,12 @@ import {
   Edit3,
   Plus,
 } from 'lucide-react';
-import { EQUIPMENT_FAMILY_SUGGESTIONS, Machine } from '../domain/types';
+import { EQUIPMENT_FAMILY_SUGGESTIONS, Machine, PlantZone } from '../domain/types';
 
 interface MachineFormCardProps {
   editingMachine: Machine | null;
   distinctFamilies: ReadonlyArray<string>;
+  registeredZones?: ReadonlyArray<PlantZone>;
   isExpandedMobile: boolean;
   embeddedInSheet?: boolean;
   onToggleMobileExpand: () => void;
@@ -31,6 +32,7 @@ interface MachineFormCardProps {
 export const MachineFormCard: React.FC<MachineFormCardProps> = ({
   editingMachine,
   distinctFamilies,
+  registeredZones = [],
   isExpandedMobile,
   embeddedInSheet = false,
   onToggleMobileExpand,
@@ -279,16 +281,39 @@ export const MachineFormCard: React.FC<MachineFormCardProps> = ({
               htmlFor="mach-zone-input"
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              Atelier / Ligne / Zone (Optionnel)
+              Atelier / Ligne / Zone Usine
             </label>
             <input
               id="mach-zone-input"
               type="text"
               value={zone}
               onChange={(e) => onChangeZone(e.target.value)}
-              placeholder="Ex: Atelier Tôlerie & Perçage / Logistique"
+              placeholder="Ex: Atelier Tôlerie & Perçage / Z-PROD-01"
               className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0284C7] focus:outline-none"
             />
+            {registeredZones.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {registeredZones.map((rz) => {
+                  const isSelected =
+                    zone.trim().toLowerCase() === rz.name.toLowerCase() ||
+                    zone.trim().toUpperCase() === rz.code.toUpperCase();
+                  return (
+                    <button
+                      key={rz.id}
+                      type="button"
+                      onClick={() => onChangeZone(rz.name)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-sky-100 border-sky-400 text-[#0369A1]'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="font-mono mr-1">{rz.code}</span>· {rz.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="pt-2 flex items-center gap-2">

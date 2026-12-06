@@ -6,6 +6,8 @@ export type ActiveTab =
   | 'components'
   | 'spares'
   | 'corrective_catalog'
+  | 'toolbox'
+  | 'profile'
   | 'stats'
   | 'backup';
 
@@ -26,8 +28,8 @@ export interface NavigationModuleDescriptor {
 }
 
 /**
- * Strictly ONLY technical engineering catalogs appear in the Catalogues Bottom Sheet.
- * System utilities (Données/Backup & Statistiques) live isolated in the floating glass top bar.
+ * Strictly ONLY technical engineering catalogs appear in the Catalogues Bottom Sheet primary list.
+ * System & technician utilities (Outils, Profil, Stats, Données) live cleanly accessible without clutter.
  */
 export const CATALOG_SHEET_TABS: ReadonlyArray<ActiveTab> = [
   'components',
@@ -63,9 +65,9 @@ export const NAVIGATION_MODULES: ReadonlyArray<NavigationModuleDescriptor> = [
   },
   {
     id: 'machines',
-    label: 'Parc Machines & BOM',
+    label: 'Parc Machines & Zones',
     shortLabel: 'Machines',
-    subtitle: 'Équipements, dossiers IEC 81346 & compteurs (h)',
+    subtitle: 'Équipements, zones usine, BOM IEC 81346 & docs PDF',
     standardBadge: 'IEC 81346',
     group: 'core',
   },
@@ -94,6 +96,22 @@ export const NAVIGATION_MODULES: ReadonlyArray<NavigationModuleDescriptor> = [
     group: 'catalog',
   },
   {
+    id: 'toolbox',
+    label: 'Outils & Carnet Savoir',
+    shortLabel: 'Outils',
+    subtitle: 'Calculatrices P/U/I/R, moteurs, hydro & fiches métiers',
+    standardBadge: 'INGÉNIERIE',
+    group: 'system',
+  },
+  {
+    id: 'profile',
+    label: 'Profil, Pointage & Poste',
+    shortLabel: 'Profil',
+    subtitle: 'Identité technicien, heures supp., appareil & sync LAN',
+    standardBadge: 'ADMIN',
+    group: 'system',
+  },
+  {
     id: 'stats',
     label: 'Statistiques & Fiabilité',
     shortLabel: 'Stats',
@@ -103,9 +121,9 @@ export const NAVIGATION_MODULES: ReadonlyArray<NavigationModuleDescriptor> = [
   },
   {
     id: 'backup',
-    label: 'Données, Coffre & PWA',
+    label: 'Données, Excel/PDF & Coffre',
     shortLabel: 'Données',
-    subtitle: 'Sauvegarde AES-256, IndexedDB & journal d’audit',
+    subtitle: 'Export/Import Excel & PDF, partage Android, AES-256',
     standardBadge: 'AES-256',
     group: 'system',
   },
@@ -124,7 +142,9 @@ export function getActiveBottomNavSlot(tab: ActiveTab): BottomNavSlot {
   if (tab === 'preventive') return 'preventive';
   if (tab === 'journal') return 'journal';
   if (tab === 'machines') return 'machines';
-  if (tab === 'stats' || tab === 'backup') return 'dashboard';
+  if (tab === 'stats' || tab === 'backup' || tab === 'toolbox' || tab === 'profile') {
+    return 'dashboard';
+  }
   return 'catalogs';
 }
 

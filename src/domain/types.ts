@@ -59,7 +59,15 @@ export type AuditActionType =
   | 'MACHINE_UPDATED'
   | 'MACHINE_DELETED'
   | 'LOTO_SAFETY_UPDATED'
-  | 'BACKUP_IMPORTED';
+  | 'BACKUP_IMPORTED'
+  | 'ZONE_CREATED'
+  | 'ZONE_UPDATED'
+  | 'ZONE_DELETED'
+  | 'DOCUMENT_ADDED'
+  | 'DOCUMENT_DELETED'
+  | 'PROFILE_UPDATED'
+  | 'PEER_SYNC_IMPORTED'
+  | 'EXCEL_IMPORTED';
 
 export interface AuditLogEntry {
   id: string;
@@ -229,13 +237,17 @@ export interface EngineeringRecord {
 }
 
 export interface LedgerBackupPayload {
-  schemaVersion: '2.2' | '2.1' | '2.0';
+  schemaVersion: '2.3' | '2.2' | '2.1' | '2.0';
   app: 'GMAO Field Ledger';
   exportedAt: string;
   machines: Machine[];
   records: EngineeringRecord[];
   spareParts?: SparePartCatalogueItem[];
   auditLogs?: AuditLogEntry[];
+  zones?: PlantZone[];
+  techNotes?: TechKnowledgeNote[];
+  workLogs?: WorkShiftLog[];
+  profile?: TechnicianProfile;
 }
 
 export interface EncryptedBackupEnvelope {
@@ -327,3 +339,200 @@ export const RECORD_STATUS_OPTIONS: readonly RecordStatus[] = [
   'Réparation externe',
   'Référence Technique',
 ] as const;
+
+// ============================================================================
+// Plant Zones Registry (First-Class Factory Location Entity)
+// ============================================================================
+
+export type ZoneRiskLevel = 'STANDARD' | 'ELEVATED' | 'ATEX_CRITIQUE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'ATEX';
+
+export interface PlantZone {
+  id: string;
+  code: string; // e.g., 'Z-LOG-01', 'Z-HYD-02'
+  name: string; // e.g., 'Zone Logistique & Quais'
+  building: string; // e.g., 'Bâtiment A — Réception'
+  floorOrBay: string; // e.g., 'Travée 1–4 · Quai Nord'
+  riskLevel: ZoneRiskLevel;
+  responsible: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// Technician Admin Profile, Shift Pointage & Local LAN Peer Sync Seeds
+// ============================================================================
+
+export type ShiftType =
+  | 'MATIN_A'
+  | 'APRES_MIDI_B'
+  | 'NUIT_C'
+  | 'JOUR_NORMAL'
+  | 'ASTREINTE'
+  | 'MATIN'
+  | 'APRES_MIDI'
+  | 'NUIT'
+  | 'JOUR';
+
+export interface TechnicianProfile {
+  id: 'technician_profile';
+  fullName: string;
+  employeeId: string; // Matricule RH / GMAO (e.g., 'TECH-204')
+  role: string; // e.g., 'Ingénieur Maintenance & Fiabilité'
+  department: string; // e.g., 'Direction Technique & Maintenance'
+  companyName: string; // e.g., 'Complexe Industriel Atlas — Unité Production'
+  assignedZoneCode: string; // Linked PlantZone.code
+  shiftLabel: string; // e.g., 'Équipe A (06h00 – 14h00)'
+  standardDailyHours?: number; // Default 8h/day
+  phoneExtension?: string;
+  phone?: string;
+  certifications: string[];
+  deviceId: string; // Persistent local node UUID (Android-native LAN sync identity)
+  deviceAlias: string; // e.g., 'Terminal Mobile Maintenance #01'
+  updatedAt: string;
+}
+
+export interface WorkShiftLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  shiftType: ShiftType;
+  regularHours: number; // e.g., 8
+  overtimeHours: number; // e.g., 2.5
+  zoneCode: string;
+  note?: string;
+  createdAt: string;
+}
+
+export type LocalSyncTransportMode = 'OFFLINE_ONLY' | 'LAN_WIFI_HTTP' | 'LAN_FTP_LOCAL';
+
+export interface TrustedPeerNode {
+  id: string;
+  deviceId: string;
+  alias: string;
+  technicianName: string;
+  role: string;
+  ipAddress: string;
+  localIp?: string;
+  lastSeenAt?: string;
+  lastSeenIso?: string;
+}
+
+export interface LocalPeerSyncConfig {
+  id: 'local_sync_config';
+  mode: LocalSyncTransportMode;
+  lanHostIp: string; // LAN IP only (e.g. 192.168.1.50 — never external cloud)
+  lanPort: number; // e.g., 8080 or 2121
+  ftpSubPath: string; // e.g., '/gmao_sync/'
+  autoSyncOnWifi: boolean;
+  localHostIp?: string;
+  port?: number;
+  ftpRootPath?: string;
+  autoBroadcastAlertsOnLan?: boolean;
+  trustedPeers: TrustedPeerNode[];
+  lastLocalSyncIso?: string;
+  updatedAt?: string;
+}
+
+// ============================================================================
+// Field Technician Knowledge Notes (Independent of Specific Machines)
+// ============================================================================
+
+export type TechNoteCategory =
+  | 'ELECTRIQUE'
+  | 'MECANIQUE'
+  | 'HYDRAULIQUE'
+  | 'AUTOMATISME'
+  | 'SECURITE_LOTO'
+  | 'METHODE';
+
+export interface TechKnowledgeNote {
+  id: string;
+  title: string;
+  category: TechNoteCategory;
+  summary?: string;
+  taskContext?: string;
+  safetyWarning?: string;
+  content: string;
+  tags: string[];
+  pinned: boolean;
+  author?: string;
+  authorName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// Machine PDF & Technical Documents (Stored as Real Blobs in IndexedDB v4)
+// ============================================================================
+
+export type MachineDocCategory =
+  | 'SCHEMA_ELEC'
+  | 'SCHEMA_HYD'
+  | 'MANUEL_OEM'
+  | 'PROCEDURE_LOTO'
+  | 'FICHE_TECH'
+  | 'CONSIGNE_SEC'
+  | 'AUTRE'
+  | 'SCHEMA_ELECTRIQUE'
+  | 'SCHEMA_HYDRAULIQUE'
+  | 'NOTICE_SECURITE'
+  | 'CATALOGUE_PDR';
+
+export interface MachineDocumentMeta {
+  id: string;
+  machineId: string;
+  title: string;
+  fileName: string;
+  category: MachineDocCategory;
+  mimeType: string;
+  sizeBytes: number;
+  pageCount?: number;
+  extractedSnippet?: string;
+  extractedTextSnippet?: string;
+  uploadedBy: string;
+  createdAt: string;
+  uploadedAt?: string;
+}
+
+export interface MachineDocumentRecord extends MachineDocumentMeta {
+  blob: Blob;
+}
+
+// ============================================================================
+// Android Native / Local LAN Peer-to-Peer Share Packet (.gmao.peer.json)
+// ============================================================================
+
+export type PeerPacketKind =
+  | 'SHIFT_HANDOFF'
+  | 'MACHINE_DOSSIER'
+  | 'TECH_ALERT'
+  | 'KNOWLEDGE_NOTE'
+  | 'ALERT_BROADCAST'
+  | 'TECH_NOTE_SHARE'
+  | 'FULL_DELTA_SYNC'
+  | 'MACHINE'
+  | 'RECORD_ALERT'
+  | 'TECH_NOTE';
+
+export interface PeerSyncPacket {
+  schema: 'GMAO_LAN_PEER_V1';
+  packetId: string;
+  kind: PeerPacketKind;
+  createdAt: string;
+  senderDeviceId: string;
+  senderDeviceAlias: string;
+  senderName: string;
+  senderEmployeeId: string;
+  senderRole: string;
+  targetZoneCode?: string;
+  urgency?: 'INFO' | 'WARNING' | 'CRITICAL';
+  title?: string;
+  message?: string;
+  machines?: Machine[];
+  records?: EngineeringRecord[];
+  spareParts?: SparePartCatalogueItem[];
+  zones?: PlantZone[];
+  techNotes?: TechKnowledgeNote[];
+}
+
+
