@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Machine, RecordStatus } from '../domain/types';
+import { AssetHealthBand, HEALTH_BAND_META } from '../domain/industrialCognition';
 import { RECORD_STATUS_COLORS, RECORD_STATUS_TEXT_CLASSES } from '../domain/recordMeta';
 import { TranslationDictionary } from '../i18n/translations';
 
@@ -18,6 +19,8 @@ interface MachineCardProps {
   lastDate: string | null;
   latestStatus?: RecordStatus;
   overduePmCount?: number;
+  healthScore?: number;
+  healthBand?: AssetHealthBand;
   index?: number;
   t?: (key: keyof TranslationDictionary) => string;
   onOpenDossier: (machineId: string) => void;
@@ -33,6 +36,8 @@ export const MachineCard: React.FC<MachineCardProps> = ({
   lastDate,
   latestStatus = 'Opérationnel',
   overduePmCount = 0,
+  healthScore,
+  healthBand,
   index = 0,
   t,
   onOpenDossier,
@@ -47,6 +52,7 @@ export const MachineCard: React.FC<MachineCardProps> = ({
     RECORD_STATUS_TEXT_CLASSES[latestStatus] ||
     RECORD_STATUS_TEXT_CLASSES['Opérationnel'];
   const classACount = (machine.bomNodes || []).filter((n) => n.criticality === 'A').length;
+  const healthMeta = healthBand ? HEALTH_BAND_META[healthBand] : null;
 
   return (
     <motion.div
@@ -81,13 +87,21 @@ export const MachineCard: React.FC<MachineCardProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {typeof healthScore === 'number' && healthMeta && (
+              <span
+                title={`Indice santé machine : ${healthScore}/100 (${healthMeta.label})`}
+                className={`font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full border tabular-nums ${healthMeta.badgeClass}`}
+              >
+                {healthScore}/100
+              </span>
+            )}
             {overduePmCount > 0 && (
               <span className="font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-[#BE123C] inline-flex items-center gap-0.5">
                 <AlertTriangle className="w-2.5 h-2.5" />
                 {overduePmCount} PM
               </span>
             )}
-            {classACount > 0 && (
+            {classACount > 0 && overduePmCount === 0 && (
               <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-[#B45309] border border-amber-200/80">
                 Cl.A:{classACount}
               </span>

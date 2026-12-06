@@ -25,6 +25,11 @@ import {
   ISO_PM_ACTIVITY_META,
   MACHINE_SUBSYSTEMS,
 } from '../domain/isoCatalog';
+import { collectFleetPmSchedule } from '../domain/preventiveCalendarLogic';
+import {
+  computeMachineHealthIndex,
+  HEALTH_BAND_META,
+} from '../domain/industrialCognition';
 import { OneUISelect, SelectOption } from './OneUISelect';
 import { RecordCard } from './RecordCard';
 
@@ -141,11 +146,21 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
     );
   }
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const { machineRecords, correctiveCount, preventiveCount, noteCount } =
     computeMachineDossierSummary(machine.id, records);
 
   const reliability = computeFleetReliabilityMetrics([machine], records);
   const machineReliability = reliability.machineMetrics[0];
+
+  const pmSchedule = collectFleetPmSchedule([machine], todayIso);
+  const healthReport = computeMachineHealthIndex(
+    machine,
+    records,
+    pmSchedule.items,
+    todayIso
+  );
+  const healthMeta = HEALTH_BAND_META[healthReport.band];
 
   const bomNodes = machine.bomNodes || [];
   const pmPlans = machine.pmPlans || [];
@@ -233,9 +248,38 @@ export const MachineDossierView: React.FC<MachineDossierViewProps> = ({
                 Normes IEC 81346 &amp; ISO 14224
               </span>
             </div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">{machine.name}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                {machine.name}
+              </h2>
+              <span
+                className={`font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-full border tabular-nums ${healthMeta.badgeClass}`}
+              >
+                Santé {healthReport.score}/100 · {healthMeta.shortLabel}
+              </span>
+            </div>
+
+            {healthReport.reasons.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {healthReport.reasons.map((r) => (
+                  <span
+                    key={r.code}
+                    className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-lg border ${
+                      r.severity === 'critical'
+                        ? 'bg-rose-50 text-[#BE123C] border-rose-200/80'
+                        : r.severity === 'warning'
+                        ? 'bg-amber-50 text-[#B45309] border-amber-200/80'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <strong className="font-mono">{r.delta} pts</strong> · {r.label}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {machineReliability?.autoPmRecommendation && (
-              <p className="text-xs font-semibold text-[#B45309] mt-1.5 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-1.5">
+              <p className="text-xs font-semibold text-[#B45309] mt-2 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-1.5">
                 ⚡ Boucle de Rétroaction ISO 14224 : {machineReliability.autoPmRecommendation}
               </p>
             )}

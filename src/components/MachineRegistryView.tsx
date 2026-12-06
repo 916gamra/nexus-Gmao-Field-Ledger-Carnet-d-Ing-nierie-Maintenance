@@ -25,6 +25,10 @@ import {
   validateMachineInput,
 } from '../domain/ledgerLogic';
 import { collectFleetPmSchedule } from '../domain/preventiveCalendarLogic';
+import {
+  computeMachineHealthIndex,
+  MachineHealthReport,
+} from '../domain/industrialCognition';
 import { TranslationDictionary } from '../i18n/translations';
 import { OneUISelect, SelectOption } from './OneUISelect';
 import { LazyListBuilder } from './LazyListBuilder';
@@ -192,6 +196,17 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
     }
     return map;
   }, [pmSchedule.items]);
+
+  const machineHealthMap = useMemo(() => {
+    const map = new Map<string, MachineHealthReport>();
+    for (const m of machines) {
+      map.set(
+        m.id,
+        computeMachineHealthIndex(m, records, pmSchedule.items, todayIso)
+      );
+    }
+    return map;
+  }, [machines, records, pmSchedule.items, todayIso]);
 
   const machineStatsMap = useMemo(() => {
     const stats = new Map<
@@ -511,6 +526,7 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
           resetKey={`${searchMachine}|${selectedFamilyFilter}|${selectedZoneFilter}|${quickFilter}`}
           renderItem={(m, idx) => {
             const stat = machineStatsMap.get(m.id);
+            const health = machineHealthMap.get(m.id);
             return (
               <MachineCard
                 machine={m}
@@ -518,6 +534,8 @@ export const MachineRegistryView: React.FC<MachineRegistryViewProps> = ({
                 lastDate={stat?.lastDate ?? null}
                 latestStatus={stat?.latestStatus ?? 'Opérationnel'}
                 overduePmCount={overduePmCountByMachine.get(m.id) || 0}
+                healthScore={health?.score}
+                healthBand={health?.band}
                 index={idx}
                 t={t}
                 onOpenDossier={onSelectDossierMachine}

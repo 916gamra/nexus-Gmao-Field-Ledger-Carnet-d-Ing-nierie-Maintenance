@@ -32,6 +32,7 @@ import {
   buildEngineeringRecord,
   createRevisionDraftFromApprovedRecord,
   createUniqueId,
+  formatDateFR,
   formatDateTimeFR,
   generateReportReference,
   validateRecordInput,
@@ -43,6 +44,10 @@ import {
 } from '../domain/recordMeta';
 import { CorrectiveCatalogState } from '../domain/correctiveCatalogLogic';
 import { getWizardThemeByRecordType } from '../domain/quickActionLogic';
+import {
+  HistoricalDiagnosticMatch,
+  recallHistoricalDiagnostics,
+} from '../domain/industrialCognition';
 import { TranslationDictionary } from '../i18n/translations';
 import { SelectOption } from './OneUISelect';
 import { EditorMetaSection } from './EditorMetaSection';
@@ -876,6 +881,137 @@ export const EntryWizardModal: React.FC<EntryWizardModalProps> = ({
               {/* STEP 2: ISO 14224 RCA Matrix */}
               {currentStep.id === 'rca' && (
                 <div className="space-y-2.5">
+                  {/* PILLAR 2 — Contextual Diagnostic Memory ("Mémoire Terrain") */}
+                  {(() => {
+                    const activeRow = rca[0];
+                    const historicalMatches = recallHistoricalDiagnostics({
+                      machineId,
+                      machines,
+                      records: existingRecords,
+                      spareParts,
+                      bomNodeTag: activeRow?.bomNodeTag,
+                      failureModeCode: activeRow?.failureModeCode,
+                      componentQuery: activeRow?.comp || '',
+                      titleQuery: title,
+                      excludeRecordId: activeBaseRecord?.id || undefined,
+                      limit: 2,
+                    });
+
+                    if (historicalMatches.length === 0) return null;
+
+                    const applyMatch = (match: HistoricalDiagnosticMatch) => {
+                      setRca((prev) => {
+                        const baseRow = prev[0] || {
+                          id: createUniqueId('rca'),
+                          comp: '',
+                          constat: '',
+                          impact: '',
+                        };
+                        const updatedFirst: RcaRow = {
+                          ...baseRow,
+                          bomNodeTag: match.bomNodeTag || baseRow.bomNodeTag,
+                          failureModeCode: match.failureModeCode || baseRow.failureModeCode,
+                          failureCauseCode: match.failureCauseCode || baseRow.failureCauseCode,
+                          maintenanceActionCode:
+                            match.maintenanceActionCode || baseRow.maintenanceActionCode,
+                          constat: baseRow.constat.trim()
+                            ? baseRow.constat
+                            : match.constat,
+                          sparePartSku:
+                            baseRow.sparePartSku || match.spareStockChecks[0]?.sku,
+                        };
+                        return [updatedFirst, ...prev.slice(1)];
+                      });
+                      if (!actions.trim() && match.actions.trim()) {
+                        setActions(match.actions);
+                      }
+                      if (!recommendations.trim() && match.recommendations.trim()) {
+                        setRecommendations(match.recommendations);
+                      }
+                    };
+
+                    return (
+                      <div className="rounded-[22px] p-3 bg-sky-50/80 border border-sky-200/90 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <BookOpen className="w-4 h-4 text-[#0369A1] shrink-0" />
+                            <span className="text-[11px] font-extrabold text-[#0369A1] uppercase tracking-wider truncate">
+                              Mémoire Terrain · {historicalMatches.length} cas similaire
+                              {historicalMatches.length > 1 ? 's' : ''}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] font-bold text-slate-500 shrink-0">
+                            ISO 14224
+                          </span>
+                        </div>
+
+                        <div className="space-y-2">
+                          {historicalMatches.map((match) => (
+                            <div
+                              key={match.recordId}
+                              className="rounded-2xl p-2.5 bg-white border border-sky-200/70 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono font-extrabold text-[#0369A1] shrink-0">
+                                    {match.machineCode}
+                                  </span>
+                                  <span className="font-mono text-slate-500 truncate">
+                                    {match.refNumber} · {formatDateFR(match.date)}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] shrink-0">
+                                  {match.matchScore}%
+                                </span>
+                              </div>
+
+                              <p className="text-xs font-extrabold text-slate-900 leading-snug">
+                                {match.title}
+                              </p>
+
+                              <p className="text-[11px] text-slate-600 line-clamp-2 leading-snug">
+                                {match.constat}
+                              </p>
+
+                              {match.spareStockChecks.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {match.spareStockChecks.map((sp) => (
+                                    <span
+                                      key={sp.sku}
+                                      className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                        sp.inStock
+                                          ? 'bg-emerald-50 text-[#047857] border-emerald-200'
+                                          : 'bg-rose-50 text-[#BE123C] border-rose-200'
+                                      }`}
+                                    >
+                                      SKU {sp.sku} ·{' '}
+                                      {sp.inStock
+                                        ? `En stock (${sp.stockQty})`
+                                        : 'Rupture (0)'}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <span className="text-[10px] text-slate-500 truncate">
+                                  {match.matchReasons.slice(0, 2).join(' · ')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => applyMatch(match)}
+                                  className="min-h-[34px] px-3 rounded-full bg-[#0369A1] text-white text-[11px] font-extrabold shrink-0 active:scale-[0.97] cursor-pointer"
+                                >
+                                  Appliquer cause &amp; travaux
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <button
                     type="button"
                     onClick={handleSynthesizeFromRca}

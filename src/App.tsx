@@ -56,7 +56,17 @@ import { A4ReportSheet } from './components/A4ReportSheet';
 import { SplashScreen } from './components/SplashScreen';
 import { SelectOption } from './components/OneUISelect';
 import { QrMachineScannerModal } from './components/QrMachineScannerModal';
-import { PWAUpdatePrompt } from './pwa/PWAUpdatePrompt';
+import { NotificationCenterSheet } from './components/NotificationCenterSheet';
+import { usePwaUpdate } from './pwa/usePwaUpdate';
+import {
+  AppNotificationItem,
+  buildFleetNotifications,
+  countUnreadNotifications,
+  loadNotificationReadState,
+  NotificationActionTarget,
+  saveNotificationReadState,
+  SystemActivityMessage,
+} from './domain/notificationEngine';
 import { parseMachineQrPayload, triggerHaptic } from './utils/nativeHardware';
 
 const INITIAL_FILTERS: RecordFilterCriteria = {
@@ -119,6 +129,7 @@ export default function App() {
   const { toastMessage, showToast, clearToast } = useToast(3500);
   const isOnline = useOnlineStatus();
   const { isInstalled } = usePWAInstall();
+  const { hasUpdate: hasPwaUpdate, applyUpdate: applyPwaUpdate } = usePwaUpdate();
 
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
@@ -129,8 +140,11 @@ export default function App() {
   );
   const [isMobileFilterSheetOpen, setIsMobileFilterSheetOpen] = useState(false);
   const [isNavigationSheetOpen, setIsNavigationSheetOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+  const [notifReadState, setNotifReadState] = useState(loadNotificationReadState);
+  const [systemMessages, setSystemMessages] = useState<SystemActivityMessage[]>([]);
   const didHandleDeepLinkRef = useRef(false);
 
   // Instant Quick-Action Deep-Link Triggers
@@ -168,6 +182,103 @@ export default function App() {
 
   const overduePmBadgeCount =
     pmScheduleSummary.overdueCount + pmScheduleSummary.dueTodayCount;
+
+  const pushSystemMessage = useCallback(
+    (
+      title: string,
+      body: string,
+      severity: SystemActivityMessage['severity'] = 'success',
+      metaCode = 'JOURNAL'
+    ) => {
+      const msg: SystemActivityMessage = {
+        id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        body,
+        severity,
+        metaCode,
+        timestampIso: new Date().toISOString(),
+      };
+      setSystemMessages((prev) => [msg, ...prev].slice(0, 15));
+    },
+    []
+  );
+
+  const fleetNotifications = useMemo(
+    () =>
+      buildFleetNotifications({
+        machines,
+        records,
+        spareParts,
+        todayIso,
+        hasPwaUpdate,
+        storagePersisted: storageDiagnostics.persisted,
+        isOnline,
+        systemMessages,
+      }),
+    [
+      hasPwaUpdate,
+      isOnline,
+      machines,
+      records,
+      spareParts,
+      storageDiagnostics.persisted,
+      systemMessages,
+      todayIso,
+    ]
+  );
+
+  const readNotificationIdSet = useMemo(
+    () => new Set(notifReadState.readIds),
+    [notifReadState.readIds]
+  );
+
+  const dismissedNotificationIdSet = useMemo(
+    () => new Set(notifReadState.dismissedIds),
+    [notifReadState.dismissedIds]
+  );
+
+  const unreadNotificationsCount = useMemo(
+    () =>
+      countUnreadNotifications(
+        fleetNotifications,
+        readNotificationIdSet,
+        dismissedNotificationIdSet
+      ),
+    [dismissedNotificationIdSet, fleetNotifications, readNotificationIdSet]
+  );
+
+  const handleMarkNotificationRead = useCallback((id: string) => {
+    setNotifReadState((prev) => {
+      if (prev.readIds.includes(id)) return prev;
+      const next = { ...prev, readIds: [...prev.readIds, id] };
+      saveNotificationReadState(next);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    setNotifReadState((prev) => {
+      const merged = Array.from(
+        new Set([...prev.readIds, ...fleetNotifications.map((n) => n.id)])
+      );
+      const next = { ...prev, readIds: merged };
+      saveNotificationReadState(next);
+      return next;
+    });
+  }, [fleetNotifications]);
+
+  const handleDismissNotification = useCallback((id: string) => {
+    setNotifReadState((prev) => {
+      const next = {
+        readIds: prev.readIds.includes(id) ? prev.readIds : [...prev.readIds, id],
+        dismissedIds: prev.dismissedIds.includes(id)
+          ? prev.dismissedIds
+          : [...prev.dismissedIds, id],
+      };
+      saveNotificationReadState(next);
+      return next;
+    });
+  }, []);
 
   const resetFilters = useCallback(() => {
     setFilterCriteria(INITIAL_FILTERS);
@@ -419,9 +530,18 @@ export default function App() {
   const handleApproveRecord = useCallback(
     async (recordId: string) => {
       await approveRecord(recordId);
+      const approved = records.find((r) => r.id === recordId);
+      pushSystemMessage(
+        'Rapport approuvé & verrouillé',
+        approved
+          ? `${approved.refNumber} — ${approved.title}`
+          : 'Document signé et verrouillé en lecture seule.',
+        'success',
+        approved?.refNumber || 'AUDIT'
+      );
       showToast('Rapport approuvé et verrouillé (Lecture seule).');
     },
-    [approveRecord, showToast]
+    [approveRecord, pushSystemMessage, records, showToast]
   );
 
   const handleSaveRecord = useCallback(
@@ -435,26 +555,38 @@ export default function App() {
       if (openPrintPreview) {
         setIsPrintModalOpen(true);
       }
+      pushSystemMessage(
+        existed ? 'Rapport mis à jour' : 'Nouveau rapport enregistré',
+        `${savedRecord.refNumber} — ${savedRecord.title}`,
+        'success',
+        savedRecord.refNumber
+      );
       showToast(
         existed
           ? `Rapport « ${savedRecord.refNumber} » mis à jour.`
           : `Nouveau rapport « ${savedRecord.refNumber} » enregistré.`
       );
     },
-    [saveRecord, showToast]
+    [pushSystemMessage, saveRecord, showToast]
   );
 
   const handleSaveMachine = useCallback(
     async (savedMachine: Parameters<typeof saveMachine>[0]) => {
       const existed = await saveMachine(savedMachine);
       triggerHaptic('success');
+      pushSystemMessage(
+        existed ? 'Fiche machine mise à jour' : 'Nouvelle machine ajoutée',
+        `${savedMachine.code} — ${savedMachine.name}`,
+        'info',
+        savedMachine.code
+      );
       showToast(
         existed
           ? `Machine ${savedMachine.code} mise à jour.`
           : `Machine ${savedMachine.code} ajoutée au parc.`
       );
     },
-    [saveMachine, showToast]
+    [pushSystemMessage, saveMachine, showToast]
   );
 
   const handleCompletePmOneTap = useCallback(
@@ -466,10 +598,16 @@ export default function App() {
       );
       if (generatedRecord) {
         triggerHaptic('success');
+        pushSystemMessage(
+          'Gamme PM validée ✓',
+          `${generatedRecord.refNumber} — ${generatedRecord.title}`,
+          'success',
+          'PM OK'
+        );
         showToast(`PM validée ✓ — Fiche ${generatedRecord.refNumber} enregistrée.`);
       }
     },
-    [completePmPlanOneTap, showToast]
+    [completePmPlanOneTap, pushSystemMessage, showToast]
   );
 
   const handleUpdateMachineMeter = useCallback(
@@ -706,9 +844,54 @@ export default function App() {
       ? t('titleStats')
       : t('titleBackup');
 
+  const handleTriggerNotificationAction = useCallback(
+    async (_item: AppNotificationItem, action: NotificationActionTarget) => {
+      setIsNotificationsOpen(false);
+      if (action.kind === 'tab') {
+        if (action.tab === 'preventive') {
+          setPreventiveSubTab('calendar');
+          setPmSubTabTrigger((n) => n + 1);
+        }
+        setActiveTab(action.tab);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (action.kind === 'machine') {
+        handleOpenMachineDossier(action.machineId);
+        return;
+      }
+      if (action.kind === 'record') {
+        const target = records.find((r) => r.id === action.recordId);
+        if (target) {
+          handleEditRecord(target);
+        } else {
+          setActiveTab('journal');
+        }
+        return;
+      }
+      if (action.kind === 'apply_pwa_update') {
+        applyPwaUpdate();
+        return;
+      }
+      if (action.kind === 'request_persist') {
+        await refreshStorageDiagnostics();
+        showToast('Demande de stockage persistant vérifiée.');
+      }
+    },
+    [
+      applyPwaUpdate,
+      handleEditRecord,
+      handleOpenMachineDossier,
+      records,
+      refreshStorageDiagnostics,
+      showToast,
+    ]
+  );
+
   const showFab =
     !isWizardOpen &&
     !isNavigationSheetOpen &&
+    !isNotificationsOpen &&
     !isPrintModalOpen &&
     !isQrScannerOpen &&
     activeTab !== 'backup';
@@ -725,19 +908,26 @@ export default function App() {
           />
         )}
 
-        <PWAUpdatePrompt />
-
         <AppHeader
           activeTab={activeTab}
           isOnline={isOnline}
           storageBackend={storageBackend}
           theme={theme}
           language={language}
+          unreadNotificationsCount={unreadNotificationsCount}
+          isNotificationsOpen={isNotificationsOpen}
           t={t}
           onToggleTheme={toggleTheme}
           onToggleLanguage={toggleLanguage}
+          onOpenNotifications={() => {
+            triggerHaptic('light');
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setIsNotificationsOpen((prev) => !prev);
+          }}
           onSelectTab={(tab) => {
             setIsNavigationSheetOpen(false);
+            setIsNotificationsOpen(false);
             setIsQuickActionOpen(false);
             setActiveTab(tab);
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -805,6 +995,7 @@ export default function App() {
                   <DashboardView
                     machines={machines}
                     records={records}
+                    spareParts={spareParts}
                     machineMap={machineMap}
                     t={t}
                     onCompletePmOneTap={handleCompletePmOneTap}
@@ -812,6 +1003,10 @@ export default function App() {
                     onOpenPreventiveCalendar={() => {
                       setPreventiveSubTab('calendar');
                       setActiveTab('preventive');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    onOpenSparesCatalog={() => {
+                      setActiveTab('spares');
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     onOpenStatsView={() => {
@@ -1174,6 +1369,21 @@ export default function App() {
             }
             setActiveTab(tab);
           }}
+        />
+
+        {/* IN-APP DETERMINISTIC NOTIFICATIONS CENTER BOTTOM SHEET */}
+        <NotificationCenterSheet
+          isOpen={isNotificationsOpen}
+          items={fleetNotifications}
+          readIds={readNotificationIdSet}
+          dismissedIds={dismissedNotificationIdSet}
+          unreadCount={unreadNotificationsCount}
+          t={t}
+          onClose={() => setIsNotificationsOpen(false)}
+          onMarkRead={handleMarkNotificationRead}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          onDismissItem={handleDismissNotification}
+          onTriggerAction={handleTriggerNotificationAction}
         />
 
         {/* STEP-BY-STEP INTERVENTION WIZARD MODAL */}

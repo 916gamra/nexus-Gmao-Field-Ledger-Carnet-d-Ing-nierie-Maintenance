@@ -87,9 +87,22 @@ import {
 import { TRANSLATIONS, translate } from '../i18n/translations';
 import { SEED_MACHINES, SEED_RECORDS } from './seedData';
 import {
+  classifyHealthBand,
+  computeFleetCognitionSummary,
+  computeMachineHealthIndex,
+  detectBadActors,
+  detectPmStockConflicts,
+  recallHistoricalDiagnostics,
+} from './industrialCognition';
+import {
   computeBoundedStaggerDelay,
   computeLazyWindowState,
 } from './lazyListLogic';
+import {
+  buildFleetNotifications,
+  countUnreadNotifications,
+  filterNotificationsByTab,
+} from './notificationEngine';
 import {
   computeBerAssessment,
   computeFleetEn13306Summary,
@@ -1407,3 +1420,374 @@ test('nativeHardware parses plain, prefixed, JSON, and deep-link URL QR machine 
   assert.ok(HAPTIC_PATTERNS.success.length >= 3);
   assert.equal(triggerHaptic('success'), false);
 });
+
+test('notificationEngine synthesizes deterministic PM, eCl@ss stock, EN 13306 hold, reliability & PWA alerts with strict severity sorting and unread tracking', () => {
+  const machine = buildMachineRecord({
+    normalizedCode: 'CMP-09',
+    name: 'Compresseur Principal 45kW',
+    family: 'Compresseur',
+  });
+  machine.operatingHours = 1520;
+  machine.dailyOperatingHours = 10;
+  machine.pmPlans = [
+    {
+      id: 'pm_ov_1',
+      machineId: machine.id,
+      taskCode: 'PM-CMP09-01',
+      bomNodeTag: 'CMP09-PWR-01',
+      isoActivity: 'INS',
+      strategy: 'SYSTEMATIC',
+      title: 'Purge et contrôle courroie',
+      frequencyValue: 30,
+      frequencyUnit: 'DAYS',
+      machineCondition: 'SHUTDOWN',
+      acceptanceCriteria: 'Tension OK',
+      nextDueDate: '2026-11-10',
+    },
+  ];
+
+  const sparePartsWithRupture = INITIAL_SPARE_PARTS_CATALOGUE.map((p, idx) =>
+    idx === 0 ? { ...p, stockQty: 0 } : idx === 1 ? { ...p, stockQty: p.reorderPoint } : p
+  );
+
+  const recWithHold = buildEngineeringRecord(
+    {
+      refNumber: 'GMAO-RPT-2026-990',
+      machineId: machine.id,
+      type: 'corrective',
+      date: '2026-11-18',
+      title: 'Attente bobinage moteur CMP-09',
+      status: 'Réparation externe',
+      downtime: '48h 00min',
+      interventionDuration: '2h 00min',
+      technician: DEFAULT_TECHNICIAN,
+      summary: 'Moteur envoyé chez prestataire.',
+      rca: [],
+      actions: 'Dépose moteur.',
+      recommendations: 'Contrôle isolement.',
+      customFields: [],
+      subOrders: [
+        {
+          id: 'so_notif_1',
+          code: 'SORT-EXT-2026-009',
+          holdReasonCode: 'HOLD-EXT-SUB',
+          status: 'QC_PENDING',
+          title: 'Rebobinage stator 45kW',
+          vendorName: 'Bobinage Atlas',
+          qcPassed: false,
+        },
+      ],
+    },
+    SEED_RECORDS
+  );
+
+  const notifications = buildFleetNotifications({
+    machines: [machine],
+    records: [recWithHold],
+    spareParts: sparePartsWithRupture,
+    todayIso: '2026-11-20',
+    hasPwaUpdate: true,
+    storagePersisted: false,
+    isOnline: true,
+    systemMessages: [
+      {
+        id: 'msg_test_1',
+        title: 'Rapport sauvegardé',
+        body: 'GMAO-RPT-2026-990 enregistré.',
+        severity: 'success',
+        timestampIso: '2026-11-20T09:00:00Z',
+        metaCode: 'GMAO-RPT-2026-990',
+      },
+    ],
+  });
+
+  // Critical items (PM overdue + Stock rupture at 0) MUST appear before warning/info/success
+  assert.ok(notifications.length >= 6);
+  assert.equal(notifications[0].severity, 'critical');
+  assert.equal(notifications.some((n) => n.category === 'pm' && n.severity === 'critical'), true);
+  assert.equal(notifications.some((n) => n.category === 'stock' && n.severity === 'critical'), true);
+  assert.equal(notifications.some((n) => n.category === 'hold' && n.metaCode === 'SORT-EXT-2026-009'), true);
+  assert.equal(notifications.some((n) => n.action?.kind === 'apply_pwa_update'), true);
+  assert.equal(notifications.some((n) => n.action?.kind === 'request_persist'), true);
+  assert.equal(notifications.some((n) => n.id === 'msg_test_1'), true);
+
+  // Unread & Dismiss filtering
+  const emptySet = new Set<string>();
+  const initialUnread = countUnreadNotifications(notifications, emptySet, emptySet);
+  assert.equal(initialUnread, notifications.length);
+
+  const readSet = new Set<string>([notifications[0].id]);
+  assert.equal(countUnreadNotifications(notifications, readSet, emptySet), notifications.length - 1);
+
+  // Dismissing a dismissible system message removes it from visible list & unread count
+  const dismissSet = new Set<string>(['msg_test_1']);
+  const visibleAll = filterNotificationsByTab(notifications, 'ALL', dismissSet);
+  assert.equal(visibleAll.some((n) => n.id === 'msg_test_1'), false);
+
+  // Critical non-dismissible items (PM overdue) remain visible even if mistakenly placed in dismissedIds
+  const pmItem = notifications.find((n) => n.category === 'pm')!;
+  assert.equal(pmItem.dismissible, false);
+  const visibleWithPmDismiss = filterNotificationsByTab(
+    notifications,
+    'OPERATIONS',
+    new Set([pmItem.id])
+  );
+  assert.equal(visibleWithPmDismiss.some((n) => n.id === pmItem.id), true);
+});
+
+test('industrialCognition Pillar 1: computeMachineHealthIndex yields transparent weighted scores and penalty factors', () => {
+  const healthyMachine = buildMachineRecord({
+    normalizedCode: 'NOM-01',
+    name: 'Presse Nominale',
+    family: 'Presse Mécanique',
+    zone: 'Atelier A',
+  });
+  const healthyScore = computeMachineHealthIndex(healthyMachine, [], [], '2026-11-20');
+  assert.equal(healthyScore.score, 100);
+  assert.equal(healthyScore.band, 'OPTIMAL');
+  assert.equal(healthyScore.reasons.length, 0);
+
+  const degradedMachine = buildMachineRecord({
+    normalizedCode: 'DEG-02',
+    name: 'Chariot Dégradé',
+    family: 'Chariot Élévateur',
+    zone: 'Logistique',
+  });
+  degradedMachine.pmPlans = [
+    {
+      id: 'pm_deg_1',
+      machineId: degradedMachine.id,
+      taskCode: 'PM-DEG-01',
+      bomNodeTag: 'DEG02-PWR-01',
+      isoActivity: 'INS',
+      strategy: 'SYSTEMATIC',
+      title: 'Inspection puissance',
+      frequencyValue: 15,
+      frequencyUnit: 'DAYS',
+      machineCondition: 'SHUTDOWN',
+      acceptanceCriteria: 'OK',
+      nextDueDate: '2026-11-10',
+    },
+  ];
+  degradedMachine.bomNodes = [
+    {
+      id: 'bn_deg_1',
+      tag: 'DEG02-PWR-01',
+      machineId: degradedMachine.id,
+      subSystem: 'SYS-PWR',
+      name: 'Variateur Traction',
+      category: 'Variateur',
+      criticality: 'A',
+      nameplateSpecs: {},
+      subUnits: [],
+      linkedSparePartSkus: [],
+      failureCount: 3,
+      cumulativeDowntimeMinutes: 240,
+      source: 'TEMPLATE',
+    },
+  ];
+
+  const badRecord = buildEngineeringRecord(
+    {
+      refNumber: 'GMAO-RPT-2026-501',
+      machineId: degradedMachine.id,
+      type: 'corrective',
+      date: '2026-11-18',
+      title: 'Panne variateur traction',
+      status: 'En attente pièce',
+      downtime: '12h 00min',
+      interventionDuration: '2h 00min',
+      technician: DEFAULT_TECHNICIAN,
+      summary: 'Attente variateur.',
+      rca: [],
+      actions: 'Consignation.',
+      recommendations: 'Surveiller.',
+      customFields: [],
+      subOrders: [
+        {
+          id: 'so_deg_1',
+          code: 'PR-2026-099',
+          holdReasonCode: 'HOLD-PDR',
+          status: 'OPEN',
+          title: 'Achat variateur',
+        },
+      ],
+    },
+    SEED_RECORDS
+  );
+
+  const pmSched = collectFleetPmSchedule([degradedMachine], '2026-11-20');
+  const degradedReport = computeMachineHealthIndex(
+    degradedMachine,
+    [badRecord],
+    pmSched.items,
+    '2026-11-20'
+  );
+
+  // 100 - 20 (status) - 12 (1 overdue PM) - 8 (1 open hold) - 8 (1 recent CM) - 10 (Class A chronic) = 42
+  assert.equal(degradedReport.score, 42);
+  assert.equal(degradedReport.band, 'DEGRADED');
+  assert.equal(degradedReport.reasons.length, 5);
+  assert.equal(classifyHealthBand(35), 'CRITICAL');
+  assert.equal(classifyHealthBand(75), 'WATCH');
+});
+
+test('industrialCognition Pillar 2: recallHistoricalDiagnostics ranks same machine/BOM/mode matches and verifies LIVE warehouse SKU stock', () => {
+  const targetMachine = SEED_MACHINES[0]; // ELV-06
+  const historicalRec = SEED_RECORDS.find((r) => r.machineId === targetMachine.id);
+  assert.ok(historicalRec);
+
+  const matches = recallHistoricalDiagnostics({
+    machineId: targetMachine.id,
+    machines: SEED_MACHINES,
+    records: SEED_RECORDS,
+    spareParts: INITIAL_SPARE_PARTS_CATALOGUE,
+    bomNodeTag: historicalRec.rca[0]?.bomNodeTag,
+    failureModeCode: historicalRec.rca[0]?.failureModeCode,
+    titleQuery: historicalRec.title,
+  });
+
+  assert.ok(matches.length >= 1);
+  assert.equal(matches[0].recordId, historicalRec.id);
+  assert.ok(matches[0].matchScore >= 60);
+
+  // Excluding current editing record must prevent self-match
+  const excluded = recallHistoricalDiagnostics({
+    machineId: targetMachine.id,
+    machines: SEED_MACHINES,
+    records: SEED_RECORDS,
+    spareParts: INITIAL_SPARE_PARTS_CATALOGUE,
+    bomNodeTag: historicalRec.rca[0]?.bomNodeTag,
+    failureModeCode: historicalRec.rca[0]?.failureModeCode,
+    excludeRecordId: historicalRec.id,
+  });
+  assert.equal(
+    excluded.some((m) => m.recordId === historicalRec.id),
+    false
+  );
+});
+
+test('industrialCognition Pillar 3 & 4: detectPmStockConflicts, detectBadActors (accelerating MTBF), and computeFleetCognitionSummary', () => {
+  const skuOut = INITIAL_SPARE_PARTS_CATALOGUE[0];
+  const zeroStockCatalogue = INITIAL_SPARE_PARTS_CATALOGUE.map((sp, idx) =>
+    idx === 0 ? { ...sp, stockQty: 0 } : sp
+  );
+
+  const machine = buildMachineRecord({
+    normalizedCode: 'PRS-99',
+    name: 'Presse Hydraulique 250T',
+    family: 'Presse Hydraulique',
+    zone: 'Emboutissage',
+  });
+  machine.bomNodes = [
+    {
+      id: 'bn_prs_1',
+      tag: 'PRS99-HYD-P01',
+      machineId: machine.id,
+      subSystem: 'SYS-PWR',
+      name: 'Pompe Hydraulique Principale',
+      category: 'Pompe Hydraulique',
+      criticality: 'A',
+      nameplateSpecs: {},
+      subUnits: [],
+      linkedSparePartSkus: [skuOut.sku],
+      failureCount: 3,
+      cumulativeDowntimeMinutes: 420,
+      source: 'TEMPLATE',
+    },
+  ];
+  machine.pmPlans = [
+    {
+      id: 'pm_prs_1',
+      machineId: machine.id,
+      taskCode: 'PM-PRS99-01',
+      bomNodeTag: 'PRS99-HYD-P01',
+      isoActivity: 'RPL',
+      strategy: 'SYSTEMATIC',
+      title: 'Remplacement cartouche hydraulique',
+      frequencyValue: 30,
+      frequencyUnit: 'DAYS',
+      machineCondition: 'SHUTDOWN',
+      acceptanceCriteria: 'Pression 180 bar',
+      nextDueDate: '2026-11-25', // 5 days from 2026-11-20 -> inside 14-day lookahead!
+      linkedSparePartSku: skuOut.sku,
+    },
+  ];
+
+  // 3 breakdowns with accelerating intervals: 40 days -> 12 days!
+  const recs = ['2026-09-25', '2026-11-04', '2026-11-16'].map((dt, idx) =>
+    buildEngineeringRecord(
+      {
+        refNumber: `GMAO-RPT-2026-60${idx}`,
+        machineId: machine.id,
+        type: 'corrective',
+        date: dt,
+        title: `Chute pression pompe #${idx + 1}`,
+        status: 'Sous surveillance',
+        downtime: '2h 30min',
+        interventionDuration: '2h 00min',
+        technician: DEFAULT_TECHNICIAN,
+        summary: 'Cavitation pompe.',
+        rca: [
+          {
+            id: `rca_ba_${idx}`,
+            bomNodeTag: 'PRS99-HYD-P01',
+            comp: 'Pompe Hydraulique',
+            constat: 'Usure joint',
+            impact: 'Arrêt presse',
+            failureModeCode: 'ELK',
+          },
+        ],
+        actions: 'Remplacement joint.',
+        recommendations: 'Contrôle huile.',
+        customFields: [],
+      },
+      SEED_RECORDS
+    )
+  );
+
+  // Pillar 3: 14-day PM-to-Stock Rupture detected
+  const conflicts = detectPmStockConflicts(
+    [machine],
+    zeroStockCatalogue,
+    '2026-11-20',
+    14
+  );
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].severity, 'RUPTURE');
+  assert.equal(conflicts[0].sku, skuOut.sku);
+  assert.equal(conflicts[0].daysUntilDue, 5);
+
+  // Pillar 4A: Accelerating Bad Actor detected with tightened CBM interval
+  const badActors = detectBadActors([machine], recs);
+  assert.equal(badActors.length, 1);
+  assert.equal(badActors[0].bomNodeTag, 'PRS99-HYD-P01');
+  assert.equal(badActors[0].isAccelerating, true);
+  assert.equal(badActors[0].recommendedStrategy, 'CBM');
+  assert.ok(badActors[0].mtbfDays !== null && badActors[0].mtbfDays <= 30);
+
+  // Pillar 4B: Morning Shift Pulse escalates PM-to-Stock Rupture as Top Priority #1
+  const pulse = computeFleetCognitionSummary(
+    [machine],
+    recs,
+    zeroStockCatalogue,
+    '2026-11-20'
+  );
+  assert.equal(pulse.topPriority.severity, 'critical');
+  assert.equal(pulse.topPriority.badge, 'CONFLIT PM ↔ STOCK');
+  assert.equal(pulse.topPriority.target.kind, 'spares');
+
+  // NotificationEngine also surfaces the proactive PM-to-Stock conflict
+  const notifs = buildFleetNotifications({
+    machines: [machine],
+    records: recs,
+    spareParts: zeroStockCatalogue,
+    todayIso: '2026-11-20',
+  });
+  assert.equal(
+    notifs.some((n) => n.id.startsWith('pm_stock_') && n.severity === 'critical'),
+    true
+  );
+});
+
+

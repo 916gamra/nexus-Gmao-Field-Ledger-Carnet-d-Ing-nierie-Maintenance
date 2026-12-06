@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
+  Activity,
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
@@ -8,8 +9,10 @@ import {
   CheckCircle2,
   Clock,
   FilePlus2,
+  Flame,
   FolderOpen,
   Gauge,
+  PackageX,
   PauseCircle,
   Printer,
   ShieldCheck,
@@ -18,6 +21,7 @@ import {
   EngineeringRecord,
   Machine,
   MachinePmPlanItem,
+  SparePartCatalogueItem,
 } from '../domain/types';
 import { computeDashboardStats, formatDateFR } from '../domain/ledgerLogic';
 import {
@@ -26,17 +30,24 @@ import {
   SUB_ORDER_STATUS_META,
 } from '../domain/en13306HoldLogic';
 import { collectFleetPmSchedule } from '../domain/preventiveCalendarLogic';
+import {
+  computeFleetCognitionSummary,
+  HEALTH_BAND_META,
+  ShiftPriorityTarget,
+} from '../domain/industrialCognition';
 import { RECORD_STATUS_TEXT_CLASSES, RECORD_TYPE_META } from '../domain/recordMeta';
 import { TranslationDictionary } from '../i18n/translations';
 
 interface DashboardViewProps {
   machines: ReadonlyArray<Machine>;
   records: ReadonlyArray<EngineeringRecord>;
+  spareParts: ReadonlyArray<SparePartCatalogueItem>;
   machineMap: ReadonlyMap<string, Machine>;
   t: (key: keyof TranslationDictionary) => string;
   onCompletePmOneTap: (machineId: string, pmPlanId: string, dateIso: string) => void;
   onExecutePmPlan: (machine: Machine, pmPlan: MachinePmPlanItem) => void;
   onOpenPreventiveCalendar: () => void;
+  onOpenSparesCatalog: () => void;
   onOpenStatsView: () => void;
   onOpenArchiveMonth: (monthKey: string) => void;
   onOpenMachineDossier: (machineId: string) => void;
@@ -48,11 +59,13 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   machines,
   records,
+  spareParts,
   machineMap,
   t,
   onCompletePmOneTap,
   onExecutePmPlan,
   onOpenPreventiveCalendar,
+  onOpenSparesCatalog,
   onOpenStatsView,
   onOpenArchiveMonth,
   onOpenMachineDossier,
@@ -77,11 +90,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [records, machineMap]
   );
 
+  const cognition = useMemo(
+    () => computeFleetCognitionSummary(machines, records, spareParts, todayIso),
+    [machines, records, spareParts, todayIso]
+  );
+
   const recordMap = useMemo(() => {
     const map = new Map<string, EngineeringRecord>();
     for (const r of records) map.set(r.id, r);
     return map;
   }, [records]);
+
+  const handlePriorityAction = (target: ShiftPriorityTarget) => {
+    if (target.kind === 'preventive') {
+      onOpenPreventiveCalendar();
+    } else if (target.kind === 'spares') {
+      onOpenSparesCatalog();
+    } else if (target.kind === 'machine') {
+      onOpenMachineDossier(target.machineId);
+    } else if (target.kind === 'record') {
+      const rec = recordMap.get(target.recordId);
+      if (rec) onEditRecord(rec);
+    }
+  };
 
   const urgentPmItems = useMemo(
     () =>
@@ -188,6 +219,207 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
         </button>
       </div>
+
+      {/* SECTION 0: PULSE INDUSTRIEL & RELÈVE (Deterministic Industrial Cognition Engine) */}
+      <motion.section
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25 }}
+        className="bg-white/95 border border-slate-900/[0.06] rounded-[24px] p-3.5 shadow-xs space-y-2.5"
+      >
+        {/* Header: Fleet Health Index + Band */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-8 h-8 rounded-2xl bg-[#E0F2FE] text-[#0369A1] inline-flex items-center justify-center shrink-0">
+              <Activity className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-xs font-extrabold text-slate-900 leading-tight truncate">
+                Pulse Industriel &amp; Relève
+              </h2>
+              <p className="text-[10.5px] text-slate-500 truncate">
+                Santé parc · Conflits stock 14j · Bad Actors
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`font-mono text-xs font-extrabold px-2.5 py-1 rounded-full border tabular-nums ${
+                HEALTH_BAND_META[cognition.fleetBand].badgeClass
+              }`}
+            >
+              {cognition.fleetHealthScore}/100
+            </span>
+          </div>
+        </div>
+
+        {/* Fleet Health Progress Bar */}
+        <div className="space-y-1">
+          <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                HEALTH_BAND_META[cognition.fleetBand].barClass
+              }`}
+              style={{ width: `${cognition.fleetHealthScore}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
+            <span>
+              Parc : {HEALTH_BAND_META[cognition.fleetBand].label}
+            </span>
+            {cognition.lowestHealthMachine && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenMachineDossier(cognition.lowestHealthMachine!.machineId)
+                }
+                className="font-bold text-[#0369A1] hover:underline cursor-pointer"
+              >
+                Min : {cognition.lowestHealthMachine.machineCode} (
+                {cognition.lowestHealthMachine.score}/100)
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Single Top Priority Card for this Shift */}
+        <div
+          className={`rounded-2xl p-3 border space-y-2 ${
+            cognition.topPriority.severity === 'critical'
+              ? 'bg-rose-50/70 border-rose-200/90'
+              : cognition.topPriority.severity === 'warning'
+              ? 'bg-amber-50/70 border-amber-200/90'
+              : 'bg-emerald-50/70 border-emerald-200/80'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`font-mono text-[9.5px] font-extrabold px-2 py-0.5 rounded-full ${
+                cognition.topPriority.severity === 'critical'
+                  ? 'bg-[#BE123C] text-white'
+                  : cognition.topPriority.severity === 'warning'
+                  ? 'bg-[#B45309] text-white'
+                  : 'bg-[#047857] text-white'
+              }`}
+            >
+              {cognition.topPriority.badge}
+            </span>
+            {cognition.logisticDelayMinutes > 0 && (
+              <span className="font-mono text-[10px] font-bold text-slate-600 tabular-nums">
+                MLD : {cognition.logisticDelayFormatted} ({cognition.logisticDelaySharePercent}%)
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-slate-900 leading-snug">
+                {cognition.topPriority.title}
+              </p>
+              <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                {cognition.topPriority.detail}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handlePriorityAction(cognition.topPriority.target)}
+              className="min-h-[38px] px-3 rounded-full bg-[#0369A1] text-white text-[11px] font-extrabold shrink-0 active:scale-[0.97] transition-all cursor-pointer"
+            >
+              {cognition.topPriority.actionLabel}
+            </button>
+          </div>
+        </div>
+
+        {/* Compact Proactive Chips: 14-Day PM-to-Stock Conflicts & Chronic Bad Actors (deduplicated vs Top Priority) */}
+        {(() => {
+          const secondaryConflicts = cognition.pmStockConflicts
+            .filter(
+              (c) =>
+                !(
+                  cognition.topPriority.badge === 'CONFLIT PM ↔ STOCK' &&
+                  cognition.topPriority.title.includes(c.sku) &&
+                  cognition.topPriority.title.includes(c.machineCode)
+                )
+            )
+            .slice(0, 2);
+
+          const secondaryBadActors = cognition.badActors
+            .filter(
+              (a) =>
+                !(
+                  cognition.topPriority.badge === 'BAD ACTOR ISO 14224' &&
+                  cognition.topPriority.title.includes(a.bomNodeTag)
+                )
+            )
+            .slice(0, 1);
+
+          if (secondaryConflicts.length === 0 && secondaryBadActors.length === 0) {
+            return null;
+          }
+
+          return (
+            <div className="space-y-1.5">
+              {secondaryConflicts.map((conflict) => (
+                <button
+                  key={conflict.id}
+                  type="button"
+                  onClick={onOpenSparesCatalog}
+                  className={`w-full rounded-2xl px-3 py-2 border text-left flex items-center justify-between gap-2 active:scale-[0.99] transition-all cursor-pointer ${
+                    conflict.severity === 'RUPTURE'
+                      ? 'bg-rose-50/60 border-rose-200/80'
+                      : 'bg-amber-50/60 border-amber-200/80'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <PackageX
+                      className={`w-4 h-4 shrink-0 ${
+                        conflict.severity === 'RUPTURE'
+                          ? 'text-[#BE123C]'
+                          : 'text-[#B45309]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold text-slate-900 truncate">
+                        PM {conflict.pmTaskCode} ({conflict.machineCode}) · SKU {conflict.sku}
+                      </div>
+                      <div className="text-[10px] text-slate-600 truncate">
+                        {conflict.severity === 'RUPTURE' ? 'Rupture' : 'Stock bas'} ({conflict.stockQty} en stock / besoin {conflict.requiredQty}) ·{' '}
+                        {conflict.daysUntilDue <= 0
+                          ? 'Échéance atteinte'
+                          : `dans ${conflict.daysUntilDue} j`}
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+              ))}
+
+              {secondaryBadActors.map((actor) => (
+                <button
+                  key={actor.id}
+                  type="button"
+                  onClick={() => onOpenMachineDossier(actor.machineId)}
+                  className="w-full rounded-2xl px-3 py-2 border bg-[#F8FAFC] border-slate-200/90 text-left flex items-center justify-between gap-2 active:scale-[0.99] transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame className="w-4 h-4 text-[#B45309] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold text-slate-900 truncate">
+                        Bad Actor · {actor.machineCode} ({actor.bomNodeTag})
+                      </div>
+                      <div className="text-[10px] text-slate-600 truncate">
+                        {actor.summary}
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+              ))}
+            </div>
+          );
+        })()}
+      </motion.section>
 
       {/* SECTION 1: Today's & Overdue Preventive Tasks with 1-Tap Verification */}
       <motion.section
@@ -446,6 +678,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             const statusTextClass =
               RECORD_STATUS_TEXT_CLASSES[item.latestStatus] ||
               RECORD_STATUS_TEXT_CLASSES['Opérationnel'];
+            const health = cognition.healthByMachineId.get(item.machine.id);
+            const healthMeta = health ? HEALTH_BAND_META[health.band] : null;
 
             return (
               <div
@@ -461,14 +695,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {item.machine.name}
                     </span>
                   </div>
-                  <span className={`text-[10.5px] font-bold shrink-0 ${statusTextClass}`}>
-                    {item.latestStatus}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {health && healthMeta && (
+                      <span
+                        className={`font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full border tabular-nums ${healthMeta.badgeClass}`}
+                      >
+                        {health.score}/100
+                      </span>
+                    )}
+                    <span className={`text-[10.5px] font-bold ${statusTextClass}`}>
+                      {item.latestStatus}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500">
                   <span className="truncate">
-                    {item.machine.zone || item.machine.family}
+                    {health?.reasons[0]?.label || item.machine.zone || item.machine.family}
                   </span>
                   {typeof item.machine.operatingHours === 'number' && (
                     <span className="font-mono font-bold text-slate-700 shrink-0">

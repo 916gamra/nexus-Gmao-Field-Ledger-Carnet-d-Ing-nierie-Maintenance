@@ -8,9 +8,16 @@ export interface TranslationDictionary {
   navMachines: string;
   navCatalogs: string;
   // Top Bar tooltips & badges
+  topNotificationsTitle: string;
   topStatsTitle: string;
   topDataTitle: string;
   topLangLabel: string;
+  // Notification Center Bottom Sheet
+  notifSheetTitle: string;
+  notifSheetSubtitle: string;
+  notifMarkAllRead: string;
+  notifEmpty: string;
+  notifSendOsDigest: string;
   // Page Titles
   titleDashboard: string;
   titlePreventive: string;
@@ -113,9 +120,15 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     navArchives: 'Archives',
     navMachines: 'Machines',
     navCatalogs: 'Catalogues',
+    topNotificationsTitle: 'Centre de notifications & alertes',
     topStatsTitle: 'Statistiques & Fiabilité ISO 14224',
     topDataTitle: 'Données, Sauvegarde & Audit',
     topLangLabel: 'FR',
+    notifSheetTitle: 'Alertes & Messages',
+    notifSheetSubtitle: 'PM · Stock · Attentes EN 13306 · Système',
+    notifMarkAllRead: 'Tout lire',
+    notifEmpty: 'Aucune alerte active dans cette catégorie.',
+    notifSendOsDigest: 'Envoyer un résumé vers le téléphone',
     titleDashboard: 'Poste Terrain',
     titlePreventive: 'Maintenance Préventive',
     titleArchives: 'Archives & Correctif',
@@ -208,9 +221,15 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     navArchives: 'الأرشيف',
     navMachines: 'الآلات',
     navCatalogs: 'الكاتالوج',
+    topNotificationsTitle: 'مركز الإشعارات والتنبيهات',
     topStatsTitle: 'الإحصائيات والاعتمادية ISO 14224',
     topDataTitle: 'البيانات والنسخ الاحتياطي',
     topLangLabel: 'AR',
+    notifSheetTitle: 'التنبيهات والرسائل',
+    notifSheetSubtitle: 'الوقائية · المخزون · الانتظار EN 13306 · النظام',
+    notifMarkAllRead: 'قراءة الكل',
+    notifEmpty: 'لا توجد تنبيهات نشطة في هذا القسم حالياً.',
+    notifSendOsDigest: 'إرسال ملخص كإشعار للهاتف',
     titleDashboard: 'قمرة الميدان اليومية',
     titlePreventive: 'الصيانة الوقائية والروزنامة',
     titleArchives: 'الأرشيف والتدخلات',
