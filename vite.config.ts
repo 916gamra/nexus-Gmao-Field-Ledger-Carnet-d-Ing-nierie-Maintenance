@@ -12,7 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'sw-notifications.js',
+        ],
         manifest: {
           id: '/',
           name: "GMAO Field Ledger — Carnet d'Ingénierie & Maintenance",
@@ -22,7 +29,7 @@ export default defineConfig(() => {
           background_color: '#F2F4F7',
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
-          orientation: 'any',
+          orientation: 'portrait',
           lang: 'fr',
           dir: 'ltr',
           categories: ['productivity', 'utilities', 'business'],
@@ -30,16 +37,23 @@ export default defineConfig(() => {
           scope: '/',
           shortcuts: [
             {
-              name: 'Nouvelle Intervention',
-              short_name: 'Rédiger',
-              description: 'Créer un rapport d’intervention ou une note technique',
-              url: '/?tab=editor',
+              name: 'Déclarer Panne / Correctif',
+              short_name: 'Correctif',
+              description: 'Ouvrir directement l’assistant d’intervention corrective',
+              url: '/?tab=dashboard&action=new_corrective',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Calendrier Préventif',
+              short_name: 'Préventif',
+              description: 'Consulter et valider les gammes préventives du jour',
+              url: '/?tab=preventive',
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Parc Machines',
               short_name: 'Machines',
-              description: 'Consulter le registre et les dossiers machines',
+              description: 'Consulter le registre, les compteurs et dossiers BOM',
               url: '/?tab=machines',
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
@@ -68,6 +82,7 @@ export default defineConfig(() => {
         workbox: {
           navigateFallback: '/index.html',
           cleanupOutdatedCaches: true,
+          importScripts: ['/sw-notifications.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         },
         devOptions: {

@@ -18,6 +18,7 @@ import {
   CriticalityClass,
   CustomField,
   EngineeringRecord,
+  InterventionSubOrder,
   Machine,
   RcaRow,
   RECORD_STATUS_OPTIONS,
@@ -47,6 +48,7 @@ import {
 import { SelectOption } from './OneUISelect';
 import { EditorMetaSection } from './EditorMetaSection';
 import { EditorRcaSection } from './EditorRcaSection';
+import { EditorHoldSubOrdersSection } from './EditorHoldSubOrdersSection';
 import { EditorActionsSection } from './EditorActionsSection';
 import { EditorCustomFieldsSection } from './EditorCustomFieldsSection';
 import { A4ReportDocumentContent } from './A4ReportSheet';
@@ -70,6 +72,7 @@ interface SavedDraftEnvelope {
   recommendations: string;
   safetyNote: string;
   customFields: CustomField[];
+  subOrders?: InterventionSubOrder[];
 }
 
 interface EntryEditorProps {
@@ -147,6 +150,11 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
       ? initialRecord.customFields
       : []
   );
+  const [subOrders, setSubOrders] = useState<InterventionSubOrder[]>(
+    initialRecord?.subOrders && initialRecord.subOrders.length > 0
+      ? initialRecord.subOrders
+      : []
+  );
   const [revision, setRevision] = useState<number>(initialRecord?.revision || 1);
   const [isApproved, setIsApproved] = useState<boolean>(Boolean(initialRecord?.isApproved));
 
@@ -157,6 +165,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
   const [openSections, setOpenSections] = useState({
     meta: true,
     rca: true,
+    holds: Boolean(initialRecord?.subOrders && initialRecord.subOrders.length > 0),
     actions: true,
     custom: true,
   });
@@ -205,7 +214,13 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
   // Continuous power-loss / browser-close protection: auto-save active draft to localStorage
   useEffect(() => {
     if (activeBaseRecord || skipAutosaveRef.current) return;
-    const hasContent = Boolean(title.trim() || summary.trim() || actions.trim() || safetyNote.trim());
+    const hasContent = Boolean(
+      title.trim() ||
+        summary.trim() ||
+        actions.trim() ||
+        safetyNote.trim() ||
+        subOrders.length > 0
+    );
     if (!hasContent) return;
 
     const timer = window.setTimeout(() => {
@@ -227,6 +242,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
           recommendations,
           safetyNote,
           customFields,
+          subOrders,
         };
         localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
         setDraftSavedIndicator('Brouillon protégé localement');
@@ -253,6 +269,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     recommendations,
     safetyNote,
     customFields,
+    subOrders,
   ]);
 
   useEffect(() => {
@@ -277,6 +294,10 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
       setRecommendations(initialRecord.recommendations);
       setSafetyNote(initialRecord.safetyNote || '');
       setCustomFields(initialRecord.customFields || []);
+      setSubOrders(initialRecord.subOrders || []);
+      if (initialRecord.subOrders && initialRecord.subOrders.length > 0) {
+        setOpenSections((prev) => ({ ...prev, holds: true }));
+      }
       setRevision(initialRecord.revision || 1);
       setIsApproved(Boolean(initialRecord.isApproved));
       setValidationError(null);
@@ -314,6 +335,10 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     setRecommendations(recoveredDraft.recommendations || '');
     setSafetyNote(recoveredDraft.safetyNote || '');
     setCustomFields(Array.isArray(recoveredDraft.customFields) ? recoveredDraft.customFields : []);
+    setSubOrders(Array.isArray(recoveredDraft.subOrders) ? recoveredDraft.subOrders : []);
+    if (Array.isArray(recoveredDraft.subOrders) && recoveredDraft.subOrders.length > 0) {
+      setOpenSections((prev) => ({ ...prev, holds: true }));
+    }
     setRecoveredDraft(null);
   };
 
@@ -367,6 +392,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     setRecommendations('');
     setSafetyNote('');
     setCustomFields([]);
+    setSubOrders([]);
     setRevision(1);
     setIsApproved(false);
     setValidationError(null);
@@ -495,6 +521,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
           recommendations,
           safetyNote,
           customFields,
+          subOrders,
           revision,
           isApproved,
           approvedAt: activeBaseRecord?.approvedAt,
@@ -520,6 +547,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
       recommendations,
       safetyNote,
       customFields,
+      subOrders,
       revision,
       isApproved,
       existingRecords,
@@ -560,6 +588,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
         recommendations,
         safetyNote,
         customFields,
+        subOrders,
         revision,
         isApproved,
         approvedAt: activeBaseRecord?.approvedAt,
@@ -925,6 +954,29 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             }
             onRemoveRow={(id) => setRca((prev) => prev.filter((row) => row.id !== id))}
             onAddSparePart={onAddSparePart}
+          />
+        </motion.div>
+      )}
+
+      {(type === 'corrective' || type === 'preventive') && (
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.36, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <EditorHoldSubOrdersSection
+            subOrders={subOrders}
+            onChangeSubOrders={setSubOrders}
+            machine={selectedMachine}
+            spareParts={spareParts}
+            date={date}
+            downtime={downtime}
+            interventionDuration={interventionDuration}
+            status={status}
+            onSyncTotalDowntime={setDowntime}
+            onChangeRecordStatus={setStatus}
+            isOpen={openSections.holds}
+            onToggle={() => toggleSection('holds')}
           />
         </motion.div>
       )}

@@ -6,6 +6,7 @@ import { OneUISelect, SelectOption } from './OneUISelect';
 interface EditorMetaSectionProps {
   isOpen: boolean;
   onToggle: () => void;
+  hideHeader?: boolean;
   machineId: string;
   onChangeMachineId: (value: string) => void;
   machineOptions: ReadonlyArray<SelectOption>;
@@ -35,6 +36,7 @@ interface EditorMetaSectionProps {
 export const EditorMetaSection: React.FC<EditorMetaSectionProps> = ({
   isOpen,
   onToggle,
+  hideHeader = false,
   machineId,
   onChangeMachineId,
   machineOptions,
@@ -62,19 +64,21 @@ export const EditorMetaSection: React.FC<EditorMetaSectionProps> = ({
 }) => {
   return (
     <div>
-      <button
-        type="button"
-        onClick={onToggle}
-        className="w-full min-h-[44px] flex items-center justify-between py-2 text-left text-xs font-bold text-[#0369A1] uppercase tracking-wider cursor-pointer"
-      >
-        <span>
-          01. Identification Équipement &amp; Statut {revision > 1 ? `(Rév. ${revision})` : ''}
-        </span>
-        {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-      </button>
+      {!hideHeader && (
+        <button
+          type="button"
+          onClick={onToggle}
+          className="w-full min-h-[44px] flex items-center justify-between py-2 text-left text-xs font-bold text-[#0369A1] uppercase tracking-wider cursor-pointer"
+        >
+          <span>
+            01. Identification Équipement &amp; Statut {revision > 1 ? `(Rév. ${revision})` : ''}
+          </span>
+          {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+      )}
 
-      {isOpen && (
-        <div className="space-y-3.5 pt-2">
+      {(isOpen || hideHeader) && (
+        <div className={`space-y-4 ${hideHeader ? '' : 'pt-2'}`}>
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div className="sm:col-span-6">
               <label

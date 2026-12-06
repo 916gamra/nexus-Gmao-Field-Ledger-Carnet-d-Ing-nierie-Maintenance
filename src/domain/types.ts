@@ -4,7 +4,50 @@ export type RecordStatus =
   | 'Opérationnel'
   | 'Sous surveillance'
   | 'En attente pièce'
+  | 'Attente atelier interne'
+  | 'Réparation externe'
   | 'Référence Technique';
+
+export type HoldReasonCode = 'HOLD-PDR' | 'HOLD-INT-WS' | 'HOLD-EXT-SUB';
+
+export type SubOrderStatus =
+  | 'OPEN'
+  | 'IN_PROGRESS'
+  | 'QC_PENDING'
+  | 'CLOSED_OK'
+  | 'REJECTED';
+
+export type WorkshopOperationType =
+  | 'TOURNAGE'
+  | 'FRAISAGE'
+  | 'SOUDURE'
+  | 'MECANIQUE_GENERALE'
+  | 'FABRICATION'
+  | 'REPARATION';
+
+export interface InterventionSubOrder {
+  id: string;
+  code: string; // PR-2026-001 | BR-2026-001 | SORT-EXT-2026-001
+  holdReasonCode: HoldReasonCode;
+  status: SubOrderStatus;
+  title: string;
+  delayDuration?: string; // Ex: '65h 00min' (MLD / Workshop / External delay — separated from MTTR)
+  sparePartSku?: string; // HOLD-PDR
+  quantity?: number;
+  priorityClass?: CriticalityClass;
+  workshopOperation?: WorkshopOperationType; // HOLD-INT-WS
+  isFabrication?: boolean; // true = Fabrication, false = Réparation
+  dimensionsOrSpec?: string;
+  assetSerialNumber?: string; // HOLD-EXT-SUB (ISO 55000)
+  vendorName?: string;
+  gatePassDate?: string; // YYYY-MM-DD
+  returnDate?: string; // YYYY-MM-DD
+  qcInspectionNotes?: string; // Essai à vide / Isolement MΩ
+  qcPassed?: boolean;
+  costAmount?: number;
+  replacementValue?: number;
+  notes?: string;
+}
 
 export type AuditActionType =
   | 'RECORD_CREATED'
@@ -85,6 +128,12 @@ export interface MachinePmPlanItem {
   machineCondition: MachineConditionType; // SHUTDOWN | RUNNING
   acceptanceCriteria: string; // e.g., 'Température < 70°C, I < 11.5 A, Isolement > 50 MΩ'
   linkedSparePartSku?: string;
+  // Calendar & Meter-based PM Scheduling (EN 13306)
+  nextDueDate?: string; // YYYY-MM-DD (Calendar scheduled date)
+  lastExecutedDate?: string; // YYYY-MM-DD (Last 1-tap or report execution)
+  lastExecutedMeter?: number; // Machine operatingHours/cycles at last replacement/check
+  scheduledTime?: string; // Optional HH:mm slot (e.g. '08:00')
+  standardProcedureSteps?: string[]; // Reusable standard checklist steps
 }
 
 export interface Machine {
@@ -96,10 +145,40 @@ export interface Machine {
   serialNumber?: string;
   manufacturer?: string;
   powerRating?: string;
+  operatingHours?: number; // Live equipment meter (hours) for Meter-Based PM
+  dailyOperatingHours?: number; // Average hours/day (default 8) to project calendar due dates
+  lastMeterUpdatedAt?: string; // ISO timestamp
   bomNodes?: MachineBomNode[];
   pmPlans?: MachinePmPlanItem[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PreventiveStandardProcedure {
+  id: string;
+  code: string;
+  assemblyCategory: string; // e.g., 'Moteur Électrique', 'Hydraulique', 'Transmission'
+  isoActivity: IsoPmActivityCode;
+  strategy: PmStrategyType;
+  title: string;
+  defaultFrequencyValue: number;
+  defaultFrequencyUnit: 'DAYS' | 'HOURS' | 'CYCLES';
+  machineCondition: MachineConditionType;
+  acceptanceCriteria: string;
+  steps: string[];
+  isCustom?: boolean;
+}
+
+export interface CorrectivePlaybookItem {
+  id: string;
+  code: string;
+  title: string;
+  failureModeCode: string;
+  failureCauseCode: string;
+  maintenanceActionCode: string;
+  safetyLotoNote: string;
+  standardSteps: string[];
+  isCustom?: boolean;
 }
 
 export interface RcaRow {
@@ -140,6 +219,7 @@ export interface EngineeringRecord {
   recommendations: string;
   safetyNote?: string;
   customFields: CustomField[];
+  subOrders?: InterventionSubOrder[]; // EN 13306 / ISO 55000 Controlled Holds & Sub-Orders (PR / BR / SORT-EXT)
   revision?: number; // Default 1; incremented when creating a revision from an approved record
   isApproved?: boolean; // Read-only once approved; editing spawns a new Revision (Rev. N+1)
   approvedAt?: string; // ISO-8601 timestamp
@@ -243,5 +323,7 @@ export const RECORD_STATUS_OPTIONS: readonly RecordStatus[] = [
   'Opérationnel',
   'Sous surveillance',
   'En attente pièce',
+  'Attente atelier interne',
+  'Réparation externe',
   'Référence Technique',
 ] as const;

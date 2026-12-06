@@ -1,166 +1,134 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Archive,
-  Boxes,
-  CalendarClock,
-  Cpu,
+  BarChart3,
   Database,
-  Download,
-  FilePlus2,
-  LayoutDashboard,
   Moon,
-  Settings,
   Sun,
   WifiOff,
 } from 'lucide-react';
-import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { StorageBackendType } from '../storage/db';
 import { ThemeMode } from '../hooks/useThemeMode';
+import { ActiveTab } from '../domain/navigationLogic';
+import { AppLanguage, TranslationDictionary } from '../i18n/translations';
 
-export type ActiveTab =
-  | 'dashboard'
-  | 'journal'
-  | 'editor'
-  | 'machines'
-  | 'components'
-  | 'spares'
-  | 'preventive'
-  | 'backup';
+export type { ActiveTab };
 
 interface AppHeaderProps {
   activeTab: ActiveTab;
-  recordsCount: number;
-  machinesCount: number;
-  componentsCount: number;
-  sparesCount: number;
-  pmPlansCount: number;
   isOnline: boolean;
   storageBackend: StorageBackendType;
   theme: ThemeMode;
+  language: AppLanguage;
+  t: (key: keyof TranslationDictionary) => string;
   onToggleTheme: () => void;
+  onToggleLanguage: () => void;
   onSelectTab: (tab: ActiveTab) => void;
-  onOpenNewEditor: () => void;
-  onOpenMachines: () => void;
-  onQuickExport: () => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
   activeTab,
-  recordsCount,
-  machinesCount,
-  componentsCount,
-  sparesCount,
-  pmPlansCount,
   isOnline,
   storageBackend,
   theme,
+  language,
+  t,
   onToggleTheme,
+  onToggleLanguage,
   onSelectTab,
-  onOpenNewEditor,
-  onOpenMachines,
-  onQuickExport,
 }) => {
-  const catalogPills: Array<{
-    id: ActiveTab;
-    label: string;
-    count?: number;
-    Icon: React.ComponentType<{ className?: string }>;
-    onClick: () => void;
-  }> = [
-    {
-      id: 'dashboard',
-      label: 'Tableau de Bord',
-      Icon: LayoutDashboard,
-      onClick: () => onSelectTab('dashboard'),
-    },
-    {
-      id: 'machines',
-      label: 'Parc Machines',
-      count: machinesCount,
-      Icon: Settings,
-      onClick: onOpenMachines,
-    },
-    {
-      id: 'components',
-      label: 'Catalogue Composants',
-      count: componentsCount,
-      Icon: Cpu,
-      onClick: () => onSelectTab('components'),
-    },
-    {
-      id: 'spares',
-      label: 'Catalogue Pièces',
-      count: sparesCount,
-      Icon: Boxes,
-      onClick: () => onSelectTab('spares'),
-    },
-    {
-      id: 'preventive',
-      label: 'Préventif & Gammes',
-      count: pmPlansCount,
-      Icon: CalendarClock,
-      onClick: () => onSelectTab('preventive'),
-    },
-    {
-      id: 'journal',
-      label: 'Archives',
-      count: recordsCount,
-      Icon: Archive,
-      onClick: () => onSelectTab('journal'),
-    },
-    {
-      id: 'backup',
-      label: 'Données & PWA',
-      Icon: Database,
-      onClick: () => onSelectTab('backup'),
-    },
-  ];
+  const isStatsActive = activeTab === 'stats';
+  const isBackupActive = activeTab === 'backup';
 
   return (
     <>
-      <header className="sticky top-0 z-30 pt-[calc(env(safe-area-inset-top,0px)+8px)] pb-2 px-3 sm:px-6 bg-[#F2F4F7]/92 pointer-events-none no-print space-y-2">
+      <header className="sticky top-0 z-30 pt-[calc(env(safe-area-inset-top,0px)+6px)] pb-1.5 px-2.5 pointer-events-none no-print">
         <motion.div
-          initial={{ opacity: 0, y: -10 }}
+          initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-          className="pointer-events-auto h-12 sm:h-13 max-w-[1120px] mx-auto px-3.5 sm:px-5 rounded-[24px] bg-white/60 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_14px_34px_-6px_rgba(15,23,42,0.15),0_4px_12px_-2px_rgba(15,23,42,0.07),inset_0_1px_1px_rgba(255,255,255,0.98)] flex items-center justify-between gap-3 sm:gap-4 will-change-transform"
+          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          className="oneui-top-nav-capsule pointer-events-auto w-full max-w-[430px] mx-auto h-[52px] px-2.5 rounded-full bg-white/78 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_14px_34px_-8px_rgba(15,23,42,0.20),0_4px_12px_-4px_rgba(15,23,42,0.09),inset_0_1px_1px_rgba(255,255,255,0.98)] flex items-center justify-between gap-2 will-change-transform"
         >
+          {/* Left: Brand Identity (always LTR anchor) */}
           <a
             href="#dashboard"
             onClick={(e) => {
               e.preventDefault();
               onSelectTab('dashboard');
             }}
-            className="flex items-center gap-2.5 text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 pl-1 text-[14.5px] font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
           >
             <img
               src="/pwa-192x192.png"
               alt=""
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-[9px] shadow-2xs shrink-0"
+              className="w-7 h-7 rounded-full shadow-2xs shrink-0"
             />
             <span>GMAO Ledger</span>
           </a>
 
-          <div className="hidden lg:flex items-center gap-1.5 text-xs font-mono font-bold text-slate-500">
-            <span className="px-2.5 py-1 rounded-full bg-white/75 border border-slate-200/80 text-[#0369A1]">
-              ISO 14224 · IEC 81346 · EN 13306 · eCl@ss
-            </span>
-          </div>
+          {/* Right: Isolated System Controls (Stats · Données · FR/AR · Theme) */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectTab('stats')}
+              aria-label={t('topStatsTitle')}
+              title={t('topStatsTitle')}
+              aria-current={isStatsActive ? 'page' : undefined}
+              className={`min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+                isStatsActive
+                  ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
+                  : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
+              }`}
+            >
+              <BarChart3 className="w-[17px] h-[17px]" />
+            </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectTab('backup')}
+              aria-label={t('topDataTitle')}
+              title={t('topDataTitle')}
+              aria-current={isBackupActive ? 'page' : undefined}
+              className={`min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+                isBackupActive
+                  ? 'bg-[#0369A1] text-white shadow-[0_4px_12px_-2px_rgba(3,105,161,0.45)]'
+                  : 'bg-white/85 border border-slate-900/10 text-slate-700 hover:text-[#0369A1]'
+              }`}
+            >
+              <Database className="w-[17px] h-[17px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleLanguage}
+              aria-label={
+                language === 'fr'
+                  ? 'Traduire les textes en Arabe'
+                  : 'Revenir au Français'
+              }
+              title={
+                language === 'fr'
+                  ? 'Langue : Français (Cliquer pour Arabe — mise en page fixe)'
+                  : 'اللغة : العربية (العودة للفرنسية)'
+              }
+              className={`min-h-[40px] min-w-[40px] px-2 rounded-full font-mono text-[11px] font-extrabold inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+                language === 'ar'
+                  ? 'bg-emerald-50 border border-emerald-300 text-[#047857]'
+                  : 'bg-white/85 border border-slate-900/10 text-[#0369A1]'
+              }`}
+            >
+              {language === 'fr' ? 'FR' : 'AR'}
+            </button>
+
             <motion.button
               type="button"
               onClick={onToggleTheme}
               whileTap={{ scale: 0.92 }}
-              whileHover={{ y: -1 }}
               aria-label={
                 theme === 'dark' ? 'Activer le mode clair' : 'Activer le mode sombre'
               }
-              title={
-                theme === 'dark' ? 'Mode Clair (Light Mode)' : 'Mode Sombre (Dark Mode)'
-              }
-              className="min-h-[40px] min-w-[40px] rounded-full bg-white/80 border border-slate-900/10 text-slate-700 inline-flex items-center justify-center cursor-pointer overflow-hidden"
+              title={theme === 'dark' ? 'Mode Clair' : 'Mode Sombre'}
+              className="min-h-[40px] min-w-[40px] rounded-full bg-white/85 border border-slate-900/10 text-slate-700 inline-flex items-center justify-center cursor-pointer overflow-hidden"
             >
               <AnimatePresence mode="wait" initial={false}>
                 {theme === 'dark' ? (
@@ -169,10 +137,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     initial={{ opacity: 0, rotate: -65, scale: 0.65 }}
                     animate={{ opacity: 1, rotate: 0, scale: 1 }}
                     exit={{ opacity: 0, rotate: 65, scale: 0.65 }}
-                    transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                     className="inline-flex items-center justify-center text-amber-400"
                   >
-                    <Sun className="w-4 h-4" />
+                    <Sun className="w-[17px] h-[17px]" />
                   </motion.span>
                 ) : (
                   <motion.span
@@ -180,87 +148,24 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     initial={{ opacity: 0, rotate: 65, scale: 0.65 }}
                     animate={{ opacity: 1, rotate: 0, scale: 1 }}
                     exit={{ opacity: 0, rotate: -65, scale: 0.65 }}
-                    transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                     className="inline-flex items-center justify-center text-[#0369A1]"
                   >
-                    <Moon className="w-4 h-4" />
+                    <Moon className="w-[17px] h-[17px]" />
                   </motion.span>
                 )}
               </AnimatePresence>
             </motion.button>
-
-            <div className="md:hidden flex items-center gap-1.5">
-              <PWAInstallButton compact />
-              <button
-                type="button"
-                onClick={onQuickExport}
-                aria-label="Exporter la sauvegarde JSON"
-                title="Exporter JSON"
-                className="min-h-[40px] min-w-[40px] rounded-full bg-white/80 border border-slate-900/10 text-slate-700 inline-flex items-center justify-center active:scale-[0.96] transition-transform cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-[#0369A1]" />
-              </button>
-            </div>
-
-            <div className="hidden md:flex items-center gap-2">
-              <PWAInstallButton />
-              <motion.button
-                type="button"
-                whileHover={{ y: -1.5 }}
-                whileTap={{ scale: 0.97 }}
-                onClick={onOpenNewEditor}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#0369A1] hover:bg-[#0284C7] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" />
-                <span>Nouvelle Entrée</span>
-              </motion.button>
-            </div>
           </div>
         </motion.div>
-
-        {/* Dedicated Pages & Engineering Catalogs Navigation Ribbon (Scrollable on Mobile, Full Bar on Desktop) */}
-        <div className="pointer-events-auto max-w-[1120px] mx-auto">
-          <nav
-            aria-label="Catalogues et modules GMAO"
-            className="flex items-center justify-start lg:justify-between gap-1 overflow-x-auto no-scrollbar py-1 px-1.5 rounded-[20px] bg-white/65 backdrop-blur-2xl border border-white/95 ring-1 ring-slate-900/[0.06] shadow-[0_8px_22px_-6px_rgba(15,23,42,0.10)]"
-          >
-            {catalogPills.map(({ id, label, count, Icon, onClick }) => {
-              const isActive = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={onClick}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-full text-[11.5px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-[#0369A1] text-white shadow-xs'
-                      : 'text-slate-700 hover:bg-white/90 hover:text-[#0369A1]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{label}</span>
-                  {typeof count === 'number' && (
-                    <span
-                      className={`font-mono text-[10.5px] px-1.5 py-0.2 rounded-full tabular-nums ${
-                        isActive
-                          ? 'bg-white/20 text-white'
-                          : 'bg-slate-200/80 text-slate-700'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
       </header>
 
       {!isOnline && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-xs font-semibold text-[#B45309] flex items-center justify-center gap-2 no-print">
-          <WifiOff className="w-3.5 h-3.5" />
-          <span>Mode Hors-Ligne Actif — Persistance locale {storageBackend}</span>
+        <div className="max-w-[430px] mx-auto px-3 mb-1 no-print">
+          <div className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-semibold text-[#B45309] flex items-center justify-center gap-1.5">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>Hors-Ligne · {storageBackend}</span>
+          </div>
         </div>
       )}
     </>

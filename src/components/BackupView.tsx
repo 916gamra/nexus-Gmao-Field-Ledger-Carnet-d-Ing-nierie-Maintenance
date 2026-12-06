@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   Database,
   Download,
@@ -10,10 +11,13 @@ import {
   History,
   KeyRound,
   Lock,
+  QrCode,
   RefreshCw,
   Share2,
   ShieldCheck,
+  Smartphone,
   Upload,
+  Vibrate,
 } from 'lucide-react';
 import {
   AuditLogEntry,
@@ -35,15 +39,30 @@ import {
   isEncryptedBackupJson,
   MIN_PASSPHRASE_LENGTH,
 } from '../utils/backupCrypto';
+import {
+  isHapticsEnabled,
+  isHapticsSupported,
+  setHapticsEnabled,
+  triggerHaptic,
+} from '../utils/nativeHardware';
+import {
+  dispatchSystemNotification,
+  getNotificationStatus,
+  requestGmaoNotificationPermission,
+} from '../utils/nativeNotifications';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { usePWAInstall } from '../pwa/usePWAInstall';
 
 interface BackupViewProps {
   machines: Machine[];
   records: EngineeringRecord[];
   auditLogs: AuditLogEntry[];
   spareParts: SparePartCatalogueItem[];
+  overduePmCount: number;
   storageBackend: StorageBackendType;
   storageDiagnostics: PersistentStorageDiagnostics;
   onRequestPersistentStorage: () => Promise<void>;
+  onOpenQrScanner: () => void;
   onImportData: (
     importedMachines: Machine[],
     importedRecords: EngineeringRecord[],
@@ -59,13 +78,19 @@ export const BackupView: React.FC<BackupViewProps> = ({
   records,
   auditLogs,
   spareParts,
+  overduePmCount,
   storageBackend,
   storageDiagnostics,
   onRequestPersistentStorage,
+  onOpenQrScanner,
   onImportData,
   onRestoreSeedData,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { isInstalled } = usePWAInstall();
+  const [hapticsOn, setHapticsOn] = useState<boolean>(() => isHapticsEnabled());
+  const hapticsSupported = isHapticsSupported();
+  const [notifStatus, setNotifStatus] = useState(() => getNotificationStatus());
   const [pendingImport, setPendingImport] = useState<{
     fileName: string;
     machines: Machine[];
@@ -222,7 +247,59 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleRequestPersistClick = async () => {
     await onRequestPersistentStorage();
+    triggerHaptic('light');
     setSuccessMsg('Vérification des permissions de stockage persistant Android effectuée.');
+  };
+
+  const handleToggleHaptics = () => {
+    const next = !hapticsOn;
+    setHapticsOn(next);
+    setHapticsEnabled(next);
+    if (next) {
+      triggerHaptic('success');
+      setSuccessMsg('Retour haptique (vibration tactile) activé.');
+    } else {
+      setSuccessMsg('Retour haptique désactivé.');
+    }
+  };
+
+  const handleRequestNotifications = async () => {
+    setErrorMsg(null);
+    const permission = await requestGmaoNotificationPermission();
+    setNotifStatus(getNotificationStatus());
+    if (permission === 'granted') {
+      triggerHaptic('success');
+      setSuccessMsg('Notifications système OS autorisées (Android / iOS / Desktop).');
+    } else if (permission === 'denied') {
+      setErrorMsg(
+        'Notifications refusées par le navigateur. Réactivez-les dans les paramètres du site.'
+      );
+    } else if (permission === 'unsupported') {
+      setErrorMsg('Ce navigateur ne prend pas en charge les notifications système.');
+    }
+  };
+
+  const handleSendPmSystemNotification = async () => {
+    setErrorMsg(null);
+    const body =
+      overduePmCount > 0
+        ? `${overduePmCount} gamme(s) préventive(s) en retard ou dues aujourd’hui sur ${machines.length} machines.`
+        : `Parc nominal (${machines.length} machines) — aucune gamme PM en retard aujourd’hui.`;
+    const res = await dispatchSystemNotification({
+      title:
+        overduePmCount > 0
+          ? `GMAO Alert — ${overduePmCount} PM à exécuter`
+          : 'GMAO Field Ledger — Contrôle PM',
+      body,
+      tag: 'gmao-pm-digest',
+      url: '/?tab=preventive',
+    });
+    if (res.ok) {
+      triggerHaptic('success');
+      setSuccessMsg('Alerte système OS envoyée via le Service Worker.');
+    } else {
+      setErrorMsg(res.reason || 'Impossible d’envoyer la notification.');
+    }
   };
 
   return (
@@ -343,6 +420,148 @@ export const BackupView: React.FC<BackupViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* One UI Grouped Block 0: Native PWA Experience, Hardware Sensors & OS Notifications */}
+      <motion.div
+        initial={{ opacity: 0, y: 14 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        className="bg-white border border-slate-900/[0.06] rounded-[26px] p-5 shadow-2xs space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#0369A1] uppercase tracking-wider">
+              <Smartphone className="w-4 h-4" />
+              <span>Expérience Native PWA &amp; Capteurs</span>
+            </div>
+            <h2 className="text-base font-bold text-slate-900">
+              Installation, Alertes OS, Haptique &amp; QR
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Mode plein écran <code className="font-mono">standalone</code>, barre système
+              synchronisée Light/Dark, vibrations tactiles et scanner caméra arrière.
+            </p>
+          </div>
+
+          <div className="shrink-0">
+            {isInstalled ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-[#047857] text-[11px] font-extrabold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>PWA Installée</span>
+              </span>
+            ) : (
+              <PWAInstallButton />
+            )}
+          </div>
+        </div>
+
+        {/* Native Controls Grid */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-100">
+          {/* Row 1: OS System Notifications */}
+          <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-3 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Bell className="w-4 h-4 text-[#0369A1] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Alertes Système OS (Service Worker)
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {overduePmCount > 0
+                      ? `${overduePmCount} gamme(s) PM due(s) prête(s) à notifier`
+                      : 'Rappels PM & ordres de travail en barre système'}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                  notifStatus.permission === 'granted'
+                    ? 'bg-emerald-50 text-[#047857] border border-emerald-200'
+                    : notifStatus.permission === 'denied'
+                    ? 'bg-rose-50 text-[#BE123C] border border-rose-200'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {notifStatus.permission === 'granted'
+                  ? 'ACTIF'
+                  : notifStatus.permission === 'denied'
+                  ? 'BLOQUÉ'
+                  : notifStatus.supported
+                  ? 'INACTIF'
+                  : 'N/A'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {notifStatus.permission !== 'granted' ? (
+                <button
+                  type="button"
+                  onClick={handleRequestNotifications}
+                  className="flex-1 min-h-[42px] px-3.5 rounded-full bg-[#0369A1] hover:bg-[#0284C7] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Activer les alertes OS</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSendPmSystemNotification}
+                  className="flex-1 min-h-[42px] px-3.5 rounded-full bg-[#047857] hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>
+                    {overduePmCount > 0
+                      ? `Notifier ${overduePmCount} PM due(s)`
+                      : 'Tester notification OS'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: Haptics & QR Machine Scanner */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleToggleHaptics}
+              className={`min-h-[54px] px-3 py-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] cursor-pointer ${
+                hapticsOn
+                  ? 'bg-sky-50/90 border-sky-200 text-[#0369A1]'
+                  : 'bg-[#F8FAFC] border-slate-200 text-slate-600'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold truncate">Haptique</div>
+                <div className="text-[10px] font-mono opacity-80 truncate">
+                  {hapticsOn
+                    ? hapticsSupported
+                      ? 'Vibrations ON'
+                      : 'Activé (Mobile)'
+                    : 'Désactivé'}
+                </div>
+              </div>
+              <Vibrate className="w-4 h-4 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onOpenQrScanner();
+              }}
+              className="min-h-[54px] px-3 py-2.5 rounded-2xl border border-slate-200 bg-[#F8FAFC] hover:bg-sky-50 text-slate-800 hover:text-[#0369A1] text-left flex items-center justify-between gap-2 transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold truncate">Scanner QR</div>
+                <div className="text-[10px] font-mono text-slate-500 truncate">
+                  Plaque machine
+                </div>
+              </div>
+              <QrCode className="w-4 h-4 text-[#0369A1] shrink-0" />
+            </button>
+          </div>
+        </div>
+      </motion.div>
 
       {/* One UI Grouped Block 1: Android Persistent Local Storage Permissions */}
       <motion.div

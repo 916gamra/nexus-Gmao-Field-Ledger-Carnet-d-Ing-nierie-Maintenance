@@ -12,6 +12,7 @@ import {
   SparePartDomainPrefix,
 } from './types';
 import { createUniqueId, parseDurationToMinutes } from './ledgerLogic';
+import { computeRecordEn13306Breakdown } from './en13306HoldLogic';
 
 export interface SubSystemMeta {
   code: MachineSubSystemCode;
@@ -1056,11 +1057,9 @@ export function computeFleetReliabilityMetrics(
 
     let mWorkMins = 0;
     for (const r of cmRecords) {
-      const mins =
-        parseDurationToMinutes(r.interventionDuration) ||
-        parseDurationToMinutes(r.downtime) ||
-        0;
-      mWorkMins += mins;
+      // EN 13306 Golden Rule: MTTR counts ONLY Active Maintenance Time (never Logistic MLD / Workshop / External waiting delays)
+      const breakdown = computeRecordEn13306Breakdown(r);
+      mWorkMins += breakdown.activeMaintenanceMinutes;
     }
 
     totalCmWorkMins += mWorkMins;

@@ -33,6 +33,26 @@ import {
   MIN_PASSPHRASE_LENGTH,
 } from '../utils/backupCrypto';
 import {
+  extractMachineCodeFromQr,
+  HAPTIC_PATTERNS,
+  parseMachineQrPayload,
+  THEME_BAR_COLORS,
+  triggerHaptic,
+} from '../utils/nativeHardware';
+import {
+  ActiveTab,
+  CATALOG_SHEET_TABS,
+  NAVIGATION_MODULES,
+  getActiveBottomNavSlot,
+  getModuleDescriptor,
+  isCatalogSheetTab,
+} from './navigationLogic';
+import {
+  QUICK_ACTION_DEFINITIONS,
+  getQuickActionsByTier,
+  getWizardThemeByRecordType,
+} from './quickActionLogic';
+import {
   adjustSparePartStockQty,
   ASSEMBLY_TEMPLATES,
   buildCanonicalShortDescription,
@@ -50,11 +70,34 @@ import {
   upsertSparePartInCatalogue,
 } from './isoCatalog';
 import { DEFAULT_TECHNICIAN } from './recordMeta';
+import {
+  addDaysToIsoDate,
+  applyOneTapPmCompletion,
+  buildMonthlyCalendarMatrix,
+  collectFleetPmSchedule,
+  evaluatePmPlanDueStatus,
+} from './preventiveCalendarLogic';
+import {
+  addFailureCauseToCatalog,
+  addFailureModeToCatalog,
+  addMaintenanceActionToCatalog,
+  addPreventiveProcedureToCatalog,
+  getDefaultCorrectiveCatalogState,
+} from './correctiveCatalogLogic';
+import { TRANSLATIONS, translate } from '../i18n/translations';
 import { SEED_MACHINES, SEED_RECORDS } from './seedData';
 import {
   computeBoundedStaggerDelay,
   computeLazyWindowState,
 } from './lazyListLogic';
+import {
+  computeBerAssessment,
+  computeFleetEn13306Summary,
+  computeRecordEn13306Breakdown,
+  generateSubOrderCode,
+  validateSubOrderTransition,
+} from './en13306HoldLogic';
+import { InterventionSubOrder } from './types';
 
 test('formatDateFR formats ISO dates to DD/MM/YYYY accurately', () => {
   assert.equal(formatDateFR('2026-11-11'), '11/11/2026');
@@ -923,3 +966,444 @@ test('computeLazyWindowState & computeBoundedStaggerDelay enforce ListView.build
   assert.equal(computeBoundedStaggerDelay(5015, 20, 0.03, 0.18), 0.18);
 });
 
+test('navigationLogic maps every ActiveTab to the new 5-slot BottomNav, 4-Catalog Sheet, and isolated System Top Bar', () => {
+  const allTabs: ActiveTab[] = [
+    'dashboard',
+    'preventive',
+    'journal',
+    'machines',
+    'components',
+    'spares',
+    'corrective_catalog',
+    'stats',
+    'backup',
+  ];
+
+  // Clean 4-Catalog Bottom Sheet contains strictly components, spares, preventive, corrective_catalog
+  assert.deepEqual(CATALOG_SHEET_TABS, [
+    'components',
+    'spares',
+    'preventive',
+    'corrective_catalog',
+  ]);
+  for (const catTab of CATALOG_SHEET_TABS) {
+    const found = NAVIGATION_MODULES.find((m) => m.id === catTab);
+    assert.ok(found, `Missing Bottom Sheet module for ${catTab}`);
+    assert.equal(found.group, 'catalog');
+  }
+
+  // Secondary catalog screens highlight the catalogs slot; preventive has its own dedicated BottomNav slot
+  assert.equal(isCatalogSheetTab('components'), true);
+  assert.equal(isCatalogSheetTab('spares'), true);
+  assert.equal(isCatalogSheetTab('corrective_catalog'), true);
+  assert.equal(getActiveBottomNavSlot('components'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('spares'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('corrective_catalog'), 'catalogs');
+  assert.equal(getActiveBottomNavSlot('preventive'), 'preventive');
+
+  // Core tabs map 1:1 to bottom slots
+  assert.equal(getActiveBottomNavSlot('dashboard'), 'dashboard');
+  assert.equal(getActiveBottomNavSlot('journal'), 'journal');
+  assert.equal(getActiveBottomNavSlot('machines'), 'machines');
+
+  // System pages (stats, backup) belong strictly to Top Bar, NOT the catalog sheet
+  assert.equal(isCatalogSheetTab('stats'), false);
+  assert.equal(isCatalogSheetTab('backup'), false);
+  assert.equal(getModuleDescriptor('stats').group, 'system');
+  assert.equal(getModuleDescriptor('backup').group, 'system');
+
+  for (const tab of allTabs) {
+    const meta = getModuleDescriptor(tab);
+    assert.ok(meta.label.length > 0);
+    assert.ok(meta.standardBadge.length > 0);
+  }
+});
+
+test('EN 13306 / IEC 60050-192 strict time separation protects technician MTTR from MLD and External Bobinage delays', () => {
+  // Exact real-world scenario: 72h total machine downtime = 3h technician hands-on + 65h external motor rewinding + 4h spare part procurement
+  const externalBobinage: InterventionSubOrder = {
+    id: 'so_bob_1',
+    code: 'SORT-EXT-2026-001',
+    holdReasonCode: 'HOLD-EXT-SUB',
+    status: 'IN_PROGRESS',
+    title: 'Rebobinage stator moteur principal 15kW',
+    delayDuration: '65h 00min',
+    assetSerialNumber: 'MOT-SEW-15KW-SN88421',
+    vendorName: 'Electro-Bobinage Atlas',
+    gatePassDate: '2026-11-22',
+    qcPassed: false,
+    costAmount: 4500,
+    replacementValue: 12000,
+  };
+
+  const logisticPdr: InterventionSubOrder = {
+    id: 'so_pdr_1',
+    code: 'PR-2026-001',
+    holdReasonCode: 'HOLD-PDR',
+    status: 'OPEN',
+    title: 'Achat roulements 6309-2Z en rupture magasin',
+    delayDuration: '4h 00min',
+    sparePartSku: '10-01-0001',
+    quantity: 2,
+    priorityClass: 'A',
+  };
+
+  const recordWithHolds = buildEngineeringRecord(
+    {
+      refNumber: 'GMAO-RPT-2026-777',
+      machineId: 'm_elv06',
+      type: 'corrective',
+      date: '2026-11-22',
+      title: 'Grillage bobinage moteur levage ELV-06 (Attente Bobinage Externe)',
+      status: 'Réparation externe',
+      downtime: '72h 00min',
+      interventionDuration: '3h 00min',
+      technician: DEFAULT_TECHNICIAN,
+      summary: 'Dépose moteur 1h30 + repose et essais 1h30. Attente prestataire bobinage 65h + attente roulements 4h.',
+      rca: [],
+      actions: 'Consignation LOTO, dépose moteur, émission SORT-EXT-2026-001.',
+      recommendations: 'Surveiller isolement stator au mégohmmètre tous les 6 mois.',
+      customFields: [],
+      subOrders: [externalBobinage, logisticPdr],
+    },
+    SEED_RECORDS
+  );
+
+  // 1. Exact EN 13306 breakdown
+  const bd = computeRecordEn13306Breakdown(recordWithHolds);
+  assert.equal(bd.activeMaintenanceMinutes, 180); // Exactly 3h MTTR
+  assert.equal(bd.externalSubcontractDelayMinutes, 65 * 60); // 65h
+  assert.equal(bd.logisticDelayMinutes, 4 * 60); // 4h
+  assert.equal(bd.internalWorkshopDelayMinutes, 0);
+  assert.equal(bd.totalDelayMinutes, 69 * 60);
+  assert.equal(bd.totalDowntimeMinutes, 72 * 60);
+  assert.equal(bd.hasControlledHold, true);
+
+  // 2. Fleet MTTR uses activeMaintenanceMinutes (3h), NEVER 72h!
+  const singleMachineFleet = computeFleetReliabilityMetrics(
+    [SEED_MACHINES[0]],
+    [recordWithHolds]
+  );
+  assert.equal(singleMachineFleet.fleetMttrFormatted, '3h 00m');
+
+  // 3. Fallback rule when technician didn't fill interventionDuration: subtract documented delays from downtime
+  const fallbackBd = computeRecordEn13306Breakdown({
+    downtime: '72h 00min',
+    interventionDuration: '',
+    subOrders: [externalBobinage, logisticPdr],
+  });
+  assert.equal(fallbackBd.activeMaintenanceMinutes, 180);
+});
+
+test('EN 13306 Sub-Order FSM enforces ISO 55000 QC reception gate, code sequencing, BER >= 60%, search & backup round-trip', () => {
+  const existing: InterventionSubOrder[] = [
+    {
+      id: 'so_1',
+      code: 'SORT-EXT-2026-001',
+      holdReasonCode: 'HOLD-EXT-SUB',
+      status: 'OPEN',
+      title: 'Bobinage moteur pompe',
+      delayDuration: '48h 00min',
+      assetSerialNumber: 'SN-PUMP-991',
+      vendorName: 'Atelier Electro-Nord',
+      qcPassed: false,
+    },
+  ];
+
+  // Sequential code generation by hold type
+  assert.equal(generateSubOrderCode('HOLD-EXT-SUB', '2026-11-25', existing), 'SORT-EXT-2026-002');
+  assert.equal(generateSubOrderCode('HOLD-PDR', '2026-11-25', existing), 'PR-2026-001');
+  assert.equal(generateSubOrderCode('HOLD-INT-WS', '2026-11-25', existing), 'BR-2026-001');
+
+  // Guarded FSM: cannot jump directly from OPEN to CLOSED_OK
+  const illegalJump = validateSubOrderTransition(existing[0], 'CLOSED_OK');
+  assert.equal(illegalJump.valid, false);
+
+  // Guarded FSM: ISO 55000 blocks closing HOLD-EXT-SUB from QC_PENDING if qcPassed is false
+  const qcPendingNoCheck: InterventionSubOrder = { ...existing[0], status: 'QC_PENDING', qcPassed: false };
+  const blockedQc = validateSubOrderTransition(qcPendingNoCheck, 'CLOSED_OK');
+  assert.equal(blockedQc.valid, false);
+  if (!blockedQc.valid) {
+    assert.ok(blockedQc.error.includes('ISO 55000'));
+  }
+
+  // Once qcPassed is true, transition QC_PENDING -> CLOSED_OK succeeds
+  const qcPendingPassed: InterventionSubOrder = { ...qcPendingNoCheck, qcPassed: true };
+  assert.equal(validateSubOrderTransition(qcPendingPassed, 'CLOSED_OK').valid, true);
+
+  // BER (Beyond Economical Repair) calculation
+  const berWarn = computeBerAssessment(7500, 10000);
+  assert.ok(berWarn);
+  assert.equal(berWarn.ratioPercent, 75);
+  assert.equal(berWarn.isBeyondEconomicalRepair, true);
+
+  const berOk = computeBerAssessment(3500, 10000);
+  assert.ok(berOk);
+  assert.equal(berOk.ratioPercent, 35);
+  assert.equal(berOk.isBeyondEconomicalRepair, false);
+
+  // Fleet summary, dashboard waiting status, search indexing, and JSON backup round-trip
+  const recWithHold = buildEngineeringRecord(
+    {
+      refNumber: 'GMAO-RPT-2026-888',
+      machineId: 'm_elv06',
+      type: 'corrective',
+      date: '2026-11-25',
+      title: 'Révision moteur pompe hydraulique',
+      status: 'Réparation externe',
+      downtime: '50h 00min',
+      interventionDuration: '2h 00min',
+      technician: DEFAULT_TECHNICIAN,
+      summary: 'Sortie externe vers Atelier Electro-Nord.',
+      rca: [],
+      actions: 'Dépose et bon de sortie SORT-EXT-2026-001.',
+      recommendations: 'Vérifier lignage au remontage.',
+      customFields: [],
+      subOrders: existing,
+    },
+    SEED_RECORDS
+  );
+
+  const machineMap = new Map(SEED_MACHINES.map((m) => [m.id, m]));
+  const fleetSummary = computeFleetEn13306Summary([recWithHold], machineMap);
+  assert.equal(fleetSummary.openHoldsCount, 1);
+  assert.equal(fleetSummary.externalAssetsOutCount, 1);
+  assert.equal(fleetSummary.totalActiveFormatted, '2h 00m');
+  assert.equal(fleetSummary.totalExternalSubcontractFormatted, '48h 00m');
+
+  // Dashboard counts 'Réparation externe' under waitingPartsCount (not operational)
+  const dash = computeDashboardStats([SEED_MACHINES[0]], [recWithHold]);
+  assert.equal(dash.waitingPartsCount, 1);
+  assert.equal(dash.operationalMachinesCount, 0);
+
+  // Search indexes subOrder code, serial number, and vendor name
+  const searchFound = filterAndSortRecords([recWithHold], SEED_MACHINES, {
+    machineId: 'ALL',
+    family: 'ALL',
+    type: 'ALL',
+    status: 'ALL',
+    month: 'ALL',
+    searchQuery: 'SN-PUMP-991',
+  });
+  assert.equal(searchFound.length, 1);
+
+  // Backup JSON export + import preserves subOrders intact
+  const payload = buildBackupPayload(SEED_MACHINES, [recWithHold], [], INITIAL_SPARE_PARTS_CATALOGUE);
+  const parsed = parseAndValidateBackupJson(JSON.stringify(payload));
+  assert.equal(parsed.valid, true);
+  if (parsed.valid) {
+    assert.equal(parsed.records[0].subOrders?.length, 1);
+    assert.equal(parsed.records[0].subOrders?.[0].code, 'SORT-EXT-2026-001');
+    assert.equal(parsed.records[0].subOrders?.[0].assetSerialNumber, 'SN-PUMP-991');
+  }
+});
+
+test('preventiveCalendarLogic evaluates time-based & meter-based PMs, builds 42-day Samsung Calendar matrix, and executes 1-tap completion', () => {
+  const baseMachine = buildMachineRecord({
+    normalizedCode: 'CMP-04',
+    name: 'Compresseur Vis 30kW',
+    family: 'Compresseur',
+    zone: 'Utilités',
+  });
+  baseMachine.operatingHours = 1480;
+  baseMachine.dailyOperatingHours = 10;
+  const pmTimeOverdue = {
+    id: 'pm_time_overdue',
+    machineId: baseMachine.id,
+    taskCode: 'PM-CMP04-01',
+    bomNodeTag: 'CMP04-PWR-01',
+    isoActivity: 'INS' as const,
+    strategy: 'SYSTEMATIC' as const,
+    title: 'Purge condensats & contrôle courroies',
+    frequencyValue: 14,
+    frequencyUnit: 'DAYS' as const,
+    machineCondition: 'SHUTDOWN' as const,
+    acceptanceCriteria: '0 fuite air',
+    nextDueDate: '2026-11-18',
+  };
+  const pmMeterDue = {
+    id: 'pm_meter_due',
+    machineId: baseMachine.id,
+    taskCode: 'PM-CMP04-02',
+    bomNodeTag: 'CMP04-HYD-01',
+    isoActivity: 'RPL' as const,
+    strategy: 'SYSTEMATIC' as const,
+    title: 'Remplacement séparateur huile 500h',
+    frequencyValue: 500,
+    frequencyUnit: 'HOURS' as const,
+    machineCondition: 'SHUTDOWN' as const,
+    acceptanceCriteria: 'Delta P < 0.8 bar',
+    lastExecutedMeter: 1000,
+  };
+  baseMachine.pmPlans = [pmTimeOverdue, pmMeterDue];
+
+  // Time-based overdue check
+  const timeEval = evaluatePmPlanDueStatus(
+    baseMachine,
+    pmTimeOverdue,
+    '2026-11-20'
+  );
+  assert.equal(timeEval.status, 'OVERDUE');
+  assert.equal(timeEval.daysUntilDue, -2);
+
+  // Meter-based check: 480 / 500 = 96% -> DUE_TODAY, 20h left / 10h/day = 2 days projected
+  const meterEval = evaluatePmPlanDueStatus(
+    baseMachine,
+    pmMeterDue,
+    '2026-11-20'
+  );
+  assert.equal(meterEval.isMeterBased, true);
+  assert.equal(meterEval.meterUsagePercent, 96);
+  assert.equal(meterEval.meterRemaining, 20);
+  assert.equal(meterEval.status, 'DUE_TODAY');
+  assert.equal(meterEval.dueDateIso, addDaysToIsoDate('2026-11-20', 2));
+
+  // Fleet schedule & 42-day Monday-first calendar matrix
+  const fleet = collectFleetPmSchedule([baseMachine], '2026-11-20');
+  assert.equal(fleet.overdueCount, 1);
+  assert.equal(fleet.dueTodayCount, 1);
+  assert.equal(fleet.meterAlertCount, 1);
+
+  const matrix = buildMonthlyCalendarMatrix(2026, 10, fleet.items, '2026-11-20'); // Nov 2026
+  assert.equal(matrix.length, 42);
+  const nov18 = matrix.find((c) => c.dateIso === '2026-11-18');
+  assert.ok(nov18);
+  assert.equal(nov18.overdueCount, 1);
+
+  // 1-Tap PM completion advances nextDueDate / resets meter & generates real preventive record
+  const completion = applyOneTapPmCompletion(
+    baseMachine,
+    pmMeterDue,
+    '2026-11-20',
+    SEED_RECORDS
+  );
+  assert.equal(completion.updatedPlan.lastExecutedDate, '2026-11-20');
+  assert.equal(completion.updatedPlan.lastExecutedMeter, 1480);
+  assert.equal(completion.generatedRecord.type, 'preventive');
+  assert.equal(completion.generatedRecord.machineId, baseMachine.id);
+  assert.ok(completion.generatedRecord.title.includes('PM-CMP04-02'));
+});
+
+test('correctiveCatalogLogic enforces uniqueness and creates custom ISO 14224 modes, causes, actions & EN 13306 procedures', () => {
+  let state = getDefaultCorrectiveCatalogState();
+
+  const addedMode = addFailureModeToCatalog(state, {
+    code: 'BRK',
+    label: 'Rupture mécanique arbre',
+    category: 'MECANIQUE',
+    defaultCriticality: 'A',
+  });
+  assert.equal(addedMode.ok, true);
+  if (addedMode.ok) state = addedMode.state;
+
+  // Duplicate code rejected
+  const dupMode = addFailureModeToCatalog(state, {
+    code: 'brk',
+    label: 'Doublon',
+    category: 'MECANIQUE',
+    defaultCriticality: 'B',
+  });
+  assert.equal(dupMode.ok, false);
+
+  const addedCause = addFailureCauseToCatalog(state, {
+    code: 'FAT_M',
+    label: 'Fatigue métal cyclique',
+    linkedModes: ['BRK'],
+  });
+  assert.equal(addedCause.ok, true);
+  if (addedCause.ok) state = addedCause.state;
+
+  const addedAction = addMaintenanceActionToCatalog(state, {
+    code: 'BAL',
+    label: 'Équilibrage dynamique rotor',
+  });
+  assert.equal(addedAction.ok, true);
+  if (addedAction.ok) state = addedAction.state;
+
+  const addedProc = addPreventiveProcedureToCatalog(state, {
+    assemblyCategory: 'Broche CNC',
+    isoActivity: 'MON',
+    strategy: 'CBM',
+    title: 'Contrôle vibration & faux-rond broche',
+    defaultFrequencyValue: 15,
+    defaultFrequencyUnit: 'DAYS',
+    machineCondition: 'RUNNING',
+    acceptanceCriteria: 'Vrms < 1.8 mm/s',
+    steps: ['Poser accéléromètre', 'Relever spectre FFT'],
+  });
+  assert.equal(addedProc.ok, true);
+  if (addedProc.ok) {
+    assert.equal(addedProc.created.steps.length, 2);
+    assert.equal(addedProc.state.preventiveProcedures[0].id, addedProc.created.id);
+  }
+});
+
+test('FR/AR translations dictionary has 100% key parity and non-empty strings', () => {
+  const frKeys = Object.keys(TRANSLATIONS.fr) as Array<keyof typeof TRANSLATIONS.fr>;
+  const arKeys = Object.keys(TRANSLATIONS.ar) as Array<keyof typeof TRANSLATIONS.ar>;
+  assert.deepEqual(frKeys.sort(), arKeys.sort());
+  for (const k of frKeys) {
+    assert.ok(translate('fr', k).trim().length > 0, `Empty FR string for ${k}`);
+    assert.ok(translate('ar', k).trim().length > 0, `Empty AR string for ${k}`);
+  }
+});
+
+test('quickActionLogic guarantees unique action IDs, distinct per-action color identities, balanced tiers, and Wizard type themes', () => {
+  assert.equal(QUICK_ACTION_DEFINITIONS.length, 8);
+  const ids = new Set(QUICK_ACTION_DEFINITIONS.map((d) => d.id));
+  const accents = new Set(QUICK_ACTION_DEFINITIONS.map((d) => d.tone.accentHex));
+  assert.equal(ids.size, 8);
+  assert.equal(accents.size, 8, 'Each quick action must have its own distinct accent color');
+
+  assert.equal(getQuickActionsByTier('primary').length, 2);
+  assert.equal(getQuickActionsByTier('catalog').length, 4);
+  assert.equal(getQuickActionsByTier('utility').length, 2);
+
+  const corrTheme = getWizardThemeByRecordType('corrective');
+  const prevTheme = getWizardThemeByRecordType('preventive');
+  const noteTheme = getWizardThemeByRecordType('note');
+  assert.notEqual(corrTheme.badgeClass, prevTheme.badgeClass);
+  assert.notEqual(prevTheme.badgeClass, noteTheme.badgeClass);
+  assert.equal(corrTheme.labelKey, 'qaCorrective');
+  assert.equal(prevTheme.labelKey, 'qaPreventive');
+  assert.equal(noteTheme.labelKey, 'qaNote');
+});
+
+test('nativeHardware parses plain, prefixed, JSON, and deep-link URL QR machine payloads and exposes valid theme bar colors & haptic patterns', () => {
+  assert.equal(extractMachineCodeFromQr('ELV-06'), 'ELV-06');
+  assert.equal(extractMachineCodeFromQr('  prm-11  '), 'PRM-11');
+  assert.equal(extractMachineCodeFromQr('GMAO:POI-04'), 'POI-04');
+  assert.equal(extractMachineCodeFromQr('ASSET:ELV-06'), 'ELV-06');
+  assert.equal(extractMachineCodeFromQr('{"code":"elv-06"}'), 'ELV-06');
+  assert.equal(
+    extractMachineCodeFromQr('https://factory.local/?machine=prm-11&tab=machines'),
+    'PRM-11'
+  );
+  assert.equal(extractMachineCodeFromQr('/?code=POI-04'), 'POI-04');
+  assert.equal(extractMachineCodeFromQr('   '), null);
+
+  // Full machine fleet resolution
+  const matchedPlain = parseMachineQrPayload('elv-06', SEED_MACHINES);
+  assert.equal(matchedPlain?.code, 'ELV-06');
+
+  const matchedPrefixed = parseMachineQrPayload('GMAO:PRM-11', SEED_MACHINES);
+  assert.equal(matchedPrefixed?.code, 'PRM-11');
+
+  const matchedUrl = parseMachineQrPayload(
+    'https://gmao.plant.local/?machine=POI-04',
+    SEED_MACHINES
+  );
+  assert.equal(matchedUrl?.code, 'POI-04');
+
+  const matchedUnknown = parseMachineQrPayload('UNKNOWN-999', SEED_MACHINES);
+  assert.equal(matchedUnknown, null);
+
+  // Theme bar hex colors match One UI Light/Dark canvases
+  assert.equal(THEME_BAR_COLORS.light, '#F2F4F7');
+  assert.equal(THEME_BAR_COLORS.dark, '#09090B');
+
+  // Haptics patterns non-empty and safe no-op in Node environment
+  assert.ok(HAPTIC_PATTERNS.light.length > 0);
+  assert.ok(HAPTIC_PATTERNS.success.length >= 3);
+  assert.equal(triggerHaptic('success'), false);
+});

@@ -14,7 +14,13 @@ import {
   Wrench,
 } from 'lucide-react';
 import { EngineeringRecord, Machine, RecordType } from '../domain/types';
-import { formatDateFR } from '../domain/ledgerLogic';
+import { formatDateFR, formatMinutesToDuration } from '../domain/ledgerLogic';
+import {
+  computeBerAssessment,
+  computeRecordEn13306Breakdown,
+  EN13306_HOLD_REASONS,
+  SUB_ORDER_STATUS_META,
+} from '../domain/en13306HoldLogic';
 import { RECORD_STATUS_TEXT_CLASSES, RECORD_TYPE_META } from '../domain/recordMeta';
 
 interface RecordCardProps {
@@ -55,6 +61,8 @@ export const RecordCard: React.FC<RecordCardProps> = ({
 
   const hasRca = record.rca && record.rca.length > 0;
   const hasCustomFields = record.customFields && record.customFields.length > 0;
+  const hasSubOrders = Boolean(record.subOrders && record.subOrders.length > 0);
+  const en13306 = hasSubOrders ? computeRecordEn13306Breakdown(record) : null;
   const rev = record.revision || 1;
   const staggerDelay = Math.min(index * 0.05, 0.35);
 
@@ -158,6 +166,26 @@ export const RecordCard: React.FC<RecordCardProps> = ({
         </p>
       )}
 
+      {/* Compact EN 13306 Controlled Hold / Sub-Orders Strip */}
+      {hasSubOrders && record.subOrders && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          {record.subOrders.map((so) => {
+            const stMeta = SUB_ORDER_STATUS_META[so.status];
+            return (
+              <span
+                key={so.id}
+                className={`inline-flex items-center gap-1 font-mono font-bold px-2 py-0.5 rounded-lg border ${stMeta.badgeClass}`}
+              >
+                <span>{so.code}</span>
+                <span>·</span>
+                <span>{stMeta.shortLabel}</span>
+                {so.delayDuration ? <span>({so.delayDuration})</span> : null}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {/* Compact Custom Fields Preview Strip */}
       {hasCustomFields && (
         <div className="mt-3 pt-2.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
@@ -189,6 +217,83 @@ export const RecordCard: React.FC<RecordCardProps> = ({
             className="overflow-hidden"
           >
             <div className="mt-4 pt-3.5 border-t border-slate-200/80 space-y-3.5 text-xs">
+              {hasSubOrders && record.subOrders && en13306 && (
+                <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
+                      Ventilation EN 13306 &amp; Sous-Ordres ({record.subOrders.length})
+                    </h4>
+                    <span className="font-mono text-[10.5px] font-bold text-[#0369A1] tabular-nums">
+                      MTTR Actif : {formatMinutesToDuration(en13306.activeMaintenanceMinutes)} ·
+                      Attentes : {formatMinutesToDuration(en13306.totalDelayMinutes)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {record.subOrders.map((so) => {
+                      const reasonMeta = EN13306_HOLD_REASONS[so.holdReasonCode];
+                      const statusMeta = SUB_ORDER_STATUS_META[so.status];
+                      const ber = computeBerAssessment(so.costAmount, so.replacementValue);
+                      return (
+                        <div
+                          key={so.id}
+                          className="rounded-xl bg-white border border-slate-200/90 p-2.5 space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-extrabold text-slate-900">
+                                {so.code}
+                              </span>
+                              <span className="font-mono text-[10px] font-bold text-[#0369A1]">
+                                {so.holdReasonCode}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${statusMeta.badgeClass}`}
+                              >
+                                {statusMeta.shortLabel}
+                              </span>
+                            </div>
+                            {so.delayDuration && (
+                              <span className="font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+                                Délai : {so.delayDuration}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-bold text-slate-900">{so.title}</div>
+                          <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>{reasonMeta.responsibilityOwner}</span>
+                            {so.assetSerialNumber && (
+                              <span className="font-mono">· S/N: {so.assetSerialNumber}</span>
+                            )}
+                            {so.vendorName && <span>· {so.vendorName}</span>}
+                            {so.holdReasonCode === 'HOLD-EXT-SUB' && (
+                              <span
+                                className={`font-bold ${
+                                  so.qcPassed ? 'text-[#047857]' : 'text-[#B45309]'
+                                }`}
+                              >
+                                · {so.qcPassed ? 'QC Validé' : 'QC Requis'}
+                              </span>
+                            )}
+                            {ber && (
+                              <span
+                                className={`font-mono font-bold ${
+                                  ber.isBeyondEconomicalRepair
+                                    ? 'text-[#BE123C]'
+                                    : 'text-[#047857]'
+                                }`}
+                              >
+                                · BER {ber.ratioPercent}%
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {hasRca && (
                 <div>
                   <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] mb-2">

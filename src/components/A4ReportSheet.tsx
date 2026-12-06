@@ -1,7 +1,18 @@
 import React, { useEffect, useMemo } from 'react';
 import { CheckCircle2, Edit3, Lock, Printer, ShieldAlert, X } from 'lucide-react';
 import { EngineeringRecord, Machine, SparePartCatalogueItem } from '../domain/types';
-import { formatDateFR, formatDateTimeFR } from '../domain/ledgerLogic';
+import {
+  formatDateFR,
+  formatDateTimeFR,
+  formatMinutesToDuration,
+} from '../domain/ledgerLogic';
+import {
+  computeBerAssessment,
+  computeRecordEn13306Breakdown,
+  EN13306_HOLD_REASONS,
+  SUB_ORDER_STATUS_META,
+  WORKSHOP_OPERATION_LABELS,
+} from '../domain/en13306HoldLogic';
 import {
   ISO_FAILURE_CAUSES,
   ISO_FAILURE_MODES,
@@ -78,6 +89,9 @@ export const A4ReportDocumentContent: React.FC<{
     return Array.from(aggregated.values());
   }, [record.rca, sparePartsMap]);
 
+  const en13306 = useMemo(() => computeRecordEn13306Breakdown(record), [record]);
+  const hasSubOrders = Boolean(record.subOrders && record.subOrders.length > 0);
+  const showEn13306Section = en13306.hasControlledHold || hasSubOrders;
   const hasRca = Boolean(record.rca && record.rca.length > 0);
   const hasConsumedSpares = consumedSpareParts.length > 0;
   const hasCustomFields = Boolean(record.customFields && record.customFields.length > 0);
@@ -85,6 +99,7 @@ export const A4ReportDocumentContent: React.FC<{
   let sectionCounter = 1;
   const secId = sectionCounter++;
   const secSummary = sectionCounter++;
+  const secEn13306 = showEn13306Section ? sectionCounter++ : null;
   const secRca = hasRca ? sectionCounter++ : null;
   const secSpares = hasConsumedSpares ? sectionCounter++ : null;
   const secActions = sectionCounter++;
@@ -114,10 +129,10 @@ export const A4ReportDocumentContent: React.FC<{
       : 'Points Clés à Retenir & Références Techniques';
 
   return (
-    <div className="a4-paper-sheet bg-white text-[#0F172A] p-6 sm:p-10 print:p-0 text-[12px] leading-relaxed">
+    <div className="a4-paper-sheet bg-white text-[#0F172A] p-4 sm:p-10 print:p-0 text-[12px] leading-relaxed">
       {/* En-tête formel A4 normé ISO 14224 / IEC 81346 */}
-      <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-[#0F172A] pb-4 mb-5">
-        <div className="space-y-1">
+      <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 border-b-2 border-[#0F172A] pb-4 mb-5">
+        <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[9.5px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-xs bg-[#0F172A] text-white">
               ISO 14224 · IEC 81346 · EN 13306 · eCl@ss
@@ -126,14 +141,14 @@ export const A4ReportDocumentContent: React.FC<{
               Département Ingénierie, Maintenance &amp; Fiabilité
             </span>
           </div>
-          <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] tracking-tight leading-snug">
+          <h1 className="text-base sm:text-xl font-extrabold text-[#0F172A] tracking-tight leading-snug">
             {headerInfo.reportTitle}
           </h1>
           <p className="text-xs text-[#475569] font-medium">{headerInfo.reportSubtitle}</p>
         </div>
 
         {/* Cartouche Documentaire Normalisé (Document Control Box) */}
-        <div className="sm:text-right shrink-0 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xs px-3.5 py-2 text-[11px] space-y-0.5 min-w-[235px]">
+        <div className="sm:text-right shrink-0 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xs px-3 py-2 text-[11px] space-y-0.5 w-full sm:w-auto sm:min-w-[235px]">
           <div className="flex items-center justify-between sm:justify-end gap-2">
             <span className="font-bold text-[#475569]">Réf. Doc :</span>
             <span className="font-mono font-extrabold text-[#0F172A] tabular-nums">
@@ -169,7 +184,8 @@ export const A4ReportDocumentContent: React.FC<{
         <h2 className="text-xs font-bold uppercase tracking-wider bg-[#0F172A] text-white px-3 py-1.5 rounded-xs mb-2">
           {secId}. Fiche d’Identification de l’Équipement, Plaque Signalétique &amp; Intervention
         </h2>
-        <table className="w-full border-collapse text-xs">
+        <div className="overflow-x-auto print:overflow-visible">
+        <table className="w-full min-w-[520px] sm:min-w-0 border-collapse text-xs">
           <tbody>
             <tr>
               <td className="border border-[#CBD5E1] bg-[#F1F5F9] font-bold text-[#0F172A] px-3 py-1.5 w-[20%]">
@@ -240,6 +256,7 @@ export const A4ReportDocumentContent: React.FC<{
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Section 2 : Résumé Exécutif */}
@@ -252,13 +269,263 @@ export const A4ReportDocumentContent: React.FC<{
         </div>
       </div>
 
+      {/* Section EN 13306 / ISO 55000 : Décomposition Temps & Traçabilité Sous-Ordres (si présente) */}
+      {showEn13306Section && secEn13306 !== null && (
+        <div className="mb-5 print-page-break-avoid space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider bg-[#0F172A] text-white px-3 py-1.5 rounded-xs">
+            {secEn13306}. Décomposition des Temps (EN 13306 / IEC 60050-192) &amp; Sous-Ordres (ISO 55000)
+          </h2>
+
+          {/* Visual Stacked Bar */}
+          <div className="border border-[#CBD5E1] bg-[#F8FAFC] p-3 rounded-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-[#0F172A]">
+                Isolement du Temps Actif Technicien (MTTR) vs Délais Logistiques / Ateliers
+              </span>
+              <span className="font-mono font-extrabold text-[#0F172A] tabular-nums">
+                MDT Total : {formatMinutesToDuration(en13306.totalDowntimeMinutes)}
+              </span>
+            </div>
+
+            <div className="w-full h-2.5 rounded-xs bg-[#E2E8F0] overflow-hidden flex">
+              {en13306.activeMaintenanceMinutes > 0 && (
+                <div
+                  className="h-full bg-[#0369A1]"
+                  style={{ width: `${Math.max(4, en13306.activeSharePercent)}%` }}
+                />
+              )}
+              {en13306.logisticDelayMinutes > 0 && (
+                <div
+                  className="h-full bg-[#D97706]"
+                  style={{ width: `${Math.max(4, en13306.logisticSharePercent)}%` }}
+                />
+              )}
+              {en13306.internalWorkshopDelayMinutes > 0 && (
+                <div
+                  className="h-full bg-[#7C3AED]"
+                  style={{ width: `${Math.max(4, en13306.workshopSharePercent)}%` }}
+                />
+              )}
+              {en13306.externalSubcontractDelayMinutes > 0 && (
+                <div
+                  className="h-full bg-[#BE123C]"
+                  style={{ width: `${Math.max(4, en13306.externalSharePercent)}%` }}
+                />
+              )}
+            </div>
+
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full min-w-[520px] sm:min-w-0 border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-[#F1F5F9] text-[#0F172A]">
+                    <th className="border border-[#CBD5E1] px-2.5 py-1.5 text-left font-bold">
+                      Catégorie Temps (EN 13306)
+                    </th>
+                    <th className="border border-[#CBD5E1] px-2.5 py-1.5 text-left font-bold">
+                      Entité Responsable
+                    </th>
+                    <th className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-bold">
+                      Durée Comptabilisée
+                    </th>
+                    <th className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-bold">
+                      Part du MDT
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="bg-white">
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 font-bold text-[#0369A1]">
+                      Temps Actif de Maintenance (MTTR)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-[#1E293B]">
+                      Équipe Maintenance / Technicien
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono font-extrabold text-[#0369A1] tabular-nums">
+                      {formatMinutesToDuration(en13306.activeMaintenanceMinutes)}
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono font-bold tabular-nums">
+                      {en13306.activeSharePercent}%
+                    </td>
+                  </tr>
+                  <tr className="bg-[#F8FAFC]">
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 font-bold text-[#B45309]">
+                      Délai Logistique (MLD · HOLD-PDR)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-[#1E293B]">
+                      Magasin Pièces &amp; Achats (PR / BES)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono font-bold tabular-nums">
+                      {formatMinutesToDuration(en13306.logisticDelayMinutes)}
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono tabular-nums">
+                      {en13306.logisticSharePercent}%
+                    </td>
+                  </tr>
+                  <tr className="bg-white">
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 font-bold text-[#7C3AED]">
+                      Délai Atelier Interne (HOLD-INT-WS)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-[#1E293B]">
+                      Atelier Mécanique / Usinage / Soudure (BR)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono font-bold tabular-nums">
+                      {formatMinutesToDuration(en13306.internalWorkshopDelayMinutes)}
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono tabular-nums">
+                      {en13306.workshopSharePercent}%
+                    </td>
+                  </tr>
+                  <tr className="bg-[#F8FAFC]">
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 font-bold text-[#BE123C]">
+                      Délai Sous-traitance Externe (HOLD-EXT-SUB)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-[#1E293B]">
+                      Prestataire Externe / Bobinage (SORT-EXT)
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono font-bold tabular-nums">
+                      {formatMinutesToDuration(en13306.externalSubcontractDelayMinutes)}
+                    </td>
+                    <td className="border border-[#CBD5E1] px-2.5 py-1.5 text-right font-mono tabular-nums">
+                      {en13306.externalSharePercent}%
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Sub-Orders & Gate Pass Traceability Table */}
+          {hasSubOrders && record.subOrders && (
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full min-w-[540px] sm:min-w-0 border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-[#1E293B] text-white">
+                    <th className="border border-[#1E293B] px-2.5 py-1.5 text-left font-bold w-[18%]">
+                      Sous-Ordre &amp; Code
+                    </th>
+                    <th className="border border-[#1E293B] px-2.5 py-1.5 text-left font-bold w-[36%]">
+                      Objet / N° Série / Prestataire / Spécifications
+                    </th>
+                    <th className="border border-[#1E293B] px-2.5 py-1.5 text-left font-bold w-[14%]">
+                      Délai / Dates
+                    </th>
+                    <th className="border border-[#1E293B] px-2.5 py-1.5 text-left font-bold w-[20%]">
+                      Statut &amp; Contrôle QC
+                    </th>
+                    <th className="border border-[#1E293B] px-2.5 py-1.5 text-right font-bold w-[12%]">
+                      Coût / BER
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {record.subOrders.map((so, idx) => {
+                    const reasonMeta = EN13306_HOLD_REASONS[so.holdReasonCode];
+                    const statusMeta = SUB_ORDER_STATUS_META[so.status];
+                    const ber = computeBerAssessment(so.costAmount, so.replacementValue);
+                    return (
+                      <tr key={so.id || idx} className={idx % 2 === 1 ? 'bg-[#F8FAFC]' : 'bg-white'}>
+                        <td className="border border-[#CBD5E1] px-2.5 py-2 align-top space-y-0.5">
+                          <div className="font-mono font-extrabold text-[#0F172A] tabular-nums">
+                            {so.code}
+                          </div>
+                          <div className="font-mono text-[9.5px] font-bold text-[#0369A1]">
+                            {so.holdReasonCode}
+                          </div>
+                          <div className="text-[10px] text-[#475569]">
+                            {reasonMeta.responsibilityOwner}
+                          </div>
+                        </td>
+                        <td className="border border-[#CBD5E1] px-2.5 py-2 align-top space-y-0.5 text-[#1E293B]">
+                          <div className="font-bold text-[#0F172A]">{so.title}</div>
+                          {so.sparePartSku && (
+                            <div className="font-mono text-[10px] text-[#0369A1]">
+                              SKU: {so.sparePartSku} · Qté ×{so.quantity || 1}
+                              {so.priorityClass ? ` · Crit. ${so.priorityClass}` : ''}
+                            </div>
+                          )}
+                          {so.workshopOperation && (
+                            <div className="text-[10px] text-[#475569]">
+                              {WORKSHOP_OPERATION_LABELS[so.workshopOperation]} (
+                              {so.isFabrication ? 'Fabrication' : 'Réparation'})
+                              {so.dimensionsOrSpec ? ` — ${so.dimensionsOrSpec}` : ''}
+                            </div>
+                          )}
+                          {(so.assetSerialNumber || so.vendorName) && (
+                            <div className="font-mono text-[10px] text-[#475569]">
+                              {so.assetSerialNumber ? `S/N: ${so.assetSerialNumber}` : ''}
+                              {so.assetSerialNumber && so.vendorName ? ' · ' : ''}
+                              {so.vendorName ? `Prestataire: ${so.vendorName}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-[#CBD5E1] px-2.5 py-2 align-top font-mono text-[10.5px] tabular-nums">
+                          <div className="font-bold text-[#0F172A]">
+                            {so.delayDuration || '0h 00m'}
+                          </div>
+                          {so.gatePassDate && (
+                            <div className="text-[9.5px] text-[#475569]">
+                              Sortie: {formatDateFR(so.gatePassDate)}
+                            </div>
+                          )}
+                          {so.returnDate && (
+                            <div className="text-[9.5px] text-[#047857]">
+                              Retour: {formatDateFR(so.returnDate)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-[#CBD5E1] px-2.5 py-2 align-top space-y-0.5">
+                          <div className="font-bold text-[#0F172A]">{statusMeta.shortLabel}</div>
+                          {so.holdReasonCode === 'HOLD-EXT-SUB' && (
+                            <div
+                              className={`font-mono text-[9.5px] font-bold ${
+                                so.qcPassed ? 'text-[#047857]' : 'text-[#B45309]'
+                              }`}
+                            >
+                              {so.qcPassed ? '✓ QC Réception Validé' : '⏳ QC Réception En Attente'}
+                            </div>
+                          )}
+                          {so.qcInspectionNotes && (
+                            <div className="text-[10px] text-[#475569]">{so.qcInspectionNotes}</div>
+                          )}
+                        </td>
+                        <td className="border border-[#CBD5E1] px-2.5 py-2 align-top text-right font-mono tabular-nums">
+                          {typeof so.costAmount === 'number' ? (
+                            <>
+                              <div className="font-bold text-[#0F172A]">{so.costAmount}</div>
+                              {ber && (
+                                <div
+                                  className={`text-[9.5px] font-extrabold ${
+                                    ber.isBeyondEconomicalRepair
+                                      ? 'text-[#BE123C]'
+                                      : 'text-[#047857]'
+                                  }`}
+                                >
+                                  BER {ber.ratioPercent}%
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[#94A3B8]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Section 3 : Matrice RCA ISO 14224 & IEC 81346 (si présente) */}
       {hasRca && secRca !== null && (
         <div className="mb-5">
           <h2 className="text-xs font-bold uppercase tracking-wider bg-[#0F172A] text-white px-3 py-1.5 rounded-xs mb-2">
             {secRca}. Matrice de Diagnostic ISO 14224 &amp; Analyse des Causes Racines (RCA — 4 Questions)
           </h2>
-          <table className="w-full border-collapse text-xs">
+          <div className="overflow-x-auto print:overflow-visible">
+          <table className="w-full min-w-[520px] sm:min-w-0 border-collapse text-xs">
             <thead>
               <tr className="bg-[#1E293B] text-white">
                 <th className="border border-[#1E293B] px-2.5 py-2 text-left font-bold w-[28%]">
@@ -338,6 +605,7 @@ export const A4ReportDocumentContent: React.FC<{
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -347,7 +615,8 @@ export const A4ReportDocumentContent: React.FC<{
           <h2 className="text-xs font-bold uppercase tracking-wider bg-[#0F172A] text-white px-3 py-1.5 rounded-xs mb-2">
             {secSpares}. Nomenclature des Pièces de Rechange Consommées (Standard eCl@ss / ISO 8000)
           </h2>
-          <table className="w-full border-collapse text-xs">
+          <div className="overflow-x-auto print:overflow-visible">
+          <table className="w-full min-w-[520px] sm:min-w-0 border-collapse text-xs">
             <thead>
               <tr className="bg-[#F1F5F9] text-[#0F172A]">
                 <th className="border border-[#CBD5E1] px-2.5 py-1.5 text-left font-bold w-[16%]">
@@ -390,6 +659,7 @@ export const A4ReportDocumentContent: React.FC<{
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -595,9 +865,9 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
           }}
         >
           {/* Floating A4 Action Toolbar */}
-          <div className="w-full max-w-[210mm] shrink-0 bg-[#0F172A] text-white rounded-xl px-4 py-3 mb-3 flex flex-wrap items-center justify-between gap-3 shadow-lg sticky top-2 z-10">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#0369A1] text-white tabular-nums">
+          <div className="w-full max-w-[210mm] shrink-0 bg-[#0F172A] text-white rounded-xl px-3.5 sm:px-4 py-2.5 sm:py-3 mb-3 flex flex-wrap items-center justify-between gap-2.5 shadow-lg sticky top-2 z-10">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#0369A1] text-white tabular-nums whitespace-nowrap shrink-0">
                 {machine?.code || 'N/A'}
               </span>
               <span className="text-xs sm:text-sm font-semibold truncate">
@@ -616,15 +886,15 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
               {!record.isApproved && onApproveRecord && record.id && (
                 <button
                   type="button"
                   onClick={() => onApproveRecord(record.id)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#047857] hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#047857] hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Approuver &amp; Verrouiller LOTO</span>
+                  <span>Approuver LOTO</span>
                 </button>
               )}
               <button
@@ -633,24 +903,24 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
                   onCloseModal();
                   onEditRecord(record);
                 }}
-                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
-                <span>{record.isApproved ? 'Créer Révision' : 'Modifier'}</span>
+                <span>{record.isApproved ? 'Révision' : 'Modifier'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleTriggerPrint}
-                className="min-h-[40px] px-4 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Imprimer / Exporter PDF A4</span>
+                <span>PDF A4</span>
               </button>
               <button
                 type="button"
                 onClick={onCloseModal}
                 aria-label="Fermer l'aperçu A4"
-                className="min-h-[40px] min-w-[40px] rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -658,7 +928,7 @@ export const A4ReportSheet: React.FC<A4ReportSheetProps> = ({
           </div>
 
           {/* A4 Sheet Representation */}
-          <div className="w-full max-w-[210mm] shrink-0 bg-white rounded-lg shadow-2xl border border-slate-300 mb-8">
+          <div className="w-full max-w-[210mm] shrink-0 bg-white rounded-lg shadow-2xl border border-slate-300 mb-8 overflow-hidden">
             <A4ReportDocumentContent record={record} machine={machine} spareParts={spareParts} />
           </div>
         </div>

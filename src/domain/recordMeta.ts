@@ -6,13 +6,17 @@ export const RECORD_STATUS_COLORS: Record<RecordStatus, string> = {
   'Opérationnel': '#047857',
   'Sous surveillance': '#B45309',
   'En attente pièce': '#BE123C',
+  'Attente atelier interne': '#D97706',
+  'Réparation externe': '#7C3AED',
   'Référence Technique': '#0369A1',
 };
 
 export const RECORD_STATUS_TEXT_CLASSES: Record<RecordStatus, string> = {
   'Opérationnel': 'text-[#047857]',
   'Sous surveillance': 'text-[#B45309]',
-  'En attente pièce': 'text-[#B45309]',
+  'En attente pièce': 'text-[#BE123C]',
+  'Attente atelier interne': 'text-[#B45309]',
+  'Réparation externe': 'text-[#7C3AED]',
   'Référence Technique': 'text-[#0369A1]',
 };
 

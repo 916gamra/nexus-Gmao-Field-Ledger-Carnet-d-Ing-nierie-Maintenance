@@ -1,7 +1,8 @@
-import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ClipboardList, FilePlus2, X } from 'lucide-react';
+import { ClipboardList, X } from 'lucide-react';
 import {
+  CorrectivePlaybookItem,
   EngineeringRecord,
   RECORD_STATUS_OPTIONS,
   RecordFilterCriteria,
@@ -15,51 +16,48 @@ import {
   getAvailableMonthsFromRecords,
 } from './domain/ledgerLogic';
 import { RECORD_STATUS_COLORS, RECORD_TYPE_META } from './domain/recordMeta';
+import { collectFleetPmSchedule } from './domain/preventiveCalendarLogic';
+import {
+  addFailureCauseToCatalog,
+  addFailureModeToCatalog,
+  addMaintenanceActionToCatalog,
+  addPreventiveProcedureToCatalog,
+  CorrectiveCatalogState,
+  loadCorrectiveCatalogState,
+  saveCorrectiveCatalogState,
+} from './domain/correctiveCatalogLogic';
 import { useOnlineStatus, usePWAInstall } from './pwa/usePWAInstall';
 import { useLedgerStore } from './hooks/useLedgerStore';
 import { useThemeMode } from './hooks/useThemeMode';
+import { useLanguage } from './hooks/useLanguage';
 import { useToast } from './hooks/useToast';
-import { downloadLedgerBackupJson } from './utils/fileTransfer';
 import { AppHeader, ActiveTab } from './components/AppHeader';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { MobileNavigationSheet } from './components/MobileNavigationSheet';
 import { JournalFiltersCard } from './components/JournalFiltersCard';
 import { MobileFilterSheet } from './components/MobileFilterSheet';
 import { DeleteConfirmModal, DeleteTarget } from './components/DeleteConfirmModal';
 import { DashboardView } from './components/DashboardView';
+import { StatsView } from './components/StatsView';
 import { MonthlyArchiveList } from './components/MonthlyArchiveList';
+import { EntryWizardModal } from './components/EntryWizardModal';
+import { QuickActionFabMenu } from './components/QuickActionFabMenu';
+import { QuickActionId } from './domain/quickActionLogic';
+import { MachineRegistryView } from './components/MachineRegistryView';
+import { ComponentsCatalogView } from './components/ComponentsCatalogView';
+import { SparePartsCatalogView } from './components/SparePartsCatalogView';
+import {
+  PreventiveCatalogView,
+  PreventiveSubTab,
+} from './components/PreventiveCatalogView';
+import { CorrectiveCatalogView } from './components/CorrectiveCatalogView';
+import { BackupView } from './components/BackupView';
+import { A4ReportSheet } from './components/A4ReportSheet';
 import { SplashScreen } from './components/SplashScreen';
 import { SelectOption } from './components/OneUISelect';
+import { QrMachineScannerModal } from './components/QrMachineScannerModal';
 import { PWAUpdatePrompt } from './pwa/PWAUpdatePrompt';
-
-const EntryEditor = lazy(() =>
-  import('./components/EntryEditor').then((m) => ({ default: m.EntryEditor }))
-);
-const MachineRegistryView = lazy(() =>
-  import('./components/MachineRegistryView').then((m) => ({
-    default: m.MachineRegistryView,
-  }))
-);
-const ComponentsCatalogView = lazy(() =>
-  import('./components/ComponentsCatalogView').then((m) => ({
-    default: m.ComponentsCatalogView,
-  }))
-);
-const SparePartsCatalogView = lazy(() =>
-  import('./components/SparePartsCatalogView').then((m) => ({
-    default: m.SparePartsCatalogView,
-  }))
-);
-const PreventiveCatalogView = lazy(() =>
-  import('./components/PreventiveCatalogView').then((m) => ({
-    default: m.PreventiveCatalogView,
-  }))
-);
-const BackupView = lazy(() =>
-  import('./components/BackupView').then((m) => ({ default: m.BackupView }))
-);
-const A4ReportSheet = lazy(() =>
-  import('./components/A4ReportSheet').then((m) => ({ default: m.A4ReportSheet }))
-);
+import { parseMachineQrPayload, triggerHaptic } from './utils/nativeHardware';
 
 const INITIAL_FILTERS: RecordFilterCriteria = {
   machineId: 'ALL',
@@ -76,25 +74,19 @@ function getInitialTabFromUrl(): ActiveTab {
   const tab = params.get('tab');
   if (
     tab === 'dashboard' ||
+    tab === 'preventive' ||
     tab === 'journal' ||
-    tab === 'editor' ||
     tab === 'machines' ||
     tab === 'components' ||
     tab === 'spares' ||
-    tab === 'preventive' ||
+    tab === 'corrective_catalog' ||
+    tab === 'stats' ||
     tab === 'backup'
   ) {
     return tab;
   }
   return 'dashboard';
 }
-
-const TabLoadingFallback: React.FC = () => (
-  <div className="bg-white/80 border border-slate-900/[0.06] rounded-[26px] p-8 flex items-center justify-center gap-3 text-xs font-semibold text-slate-500">
-    <span className="w-4 h-4 rounded-full border-2 border-[#0369A1]/25 border-t-[#0369A1] animate-spin" />
-    <span>Chargement du module...</span>
-  </div>
-);
 
 export default function App() {
   const {
@@ -116,28 +108,66 @@ export default function App() {
     addSparePartToCatalogue,
     updateSparePartStock,
     addCustomPmPlanToMachine,
+    completePmPlanOneTap,
+    updateMachineOperatingHours,
     importData,
     restoreSeedData,
   } = useLedgerStore();
 
   const { theme, toggleTheme } = useThemeMode();
+  const { language, toggleLanguage, t } = useLanguage();
   const { toastMessage, showToast, clearToast } = useToast(3500);
   const isOnline = useOnlineStatus();
   const { isInstalled } = usePWAInstall();
 
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
-  const [activeDossierMachineId, setActiveDossierMachineId] = useState<string | null>(null);
+  const [preventiveSubTab, setPreventiveSubTab] =
+    useState<PreventiveSubTab>('calendar');
+  const [activeDossierMachineId, setActiveDossierMachineId] = useState<string | null>(
+    null
+  );
   const [isMobileFilterSheetOpen, setIsMobileFilterSheetOpen] = useState(false);
+  const [isNavigationSheetOpen, setIsNavigationSheetOpen] = useState(false);
+  const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+  const didHandleDeepLinkRef = useRef(false);
 
+  // Instant Quick-Action Deep-Link Triggers
+  const [pmSubTabTrigger, setPmSubTabTrigger] = useState(0);
+  const [machineCreateTrigger, setMachineCreateTrigger] = useState(0);
+  const [machineMeterTrigger, setMachineMeterTrigger] = useState(0);
+  const [componentMountTrigger, setComponentMountTrigger] = useState(0);
+  const [spareCreateTrigger, setSpareCreateTrigger] = useState(0);
+
+  // Step-by-Step Intervention Wizard Modal State
+  const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const [wizardInitialType, setWizardInitialType] = useState<RecordType>('corrective');
   const [editingRecord, setEditingRecord] = useState<EngineeringRecord | null>(null);
-  const [preselectedMachineId, setPreselectedMachineId] = useState<string | null>(null);
+  const [preselectedMachineId, setPreselectedMachineId] = useState<string | null>(
+    null
+  );
+
+  // Persistent Customizable Corrective + Preventive Standard Procedures Catalog
+  const [correctiveCatalog, setCorrectiveCatalog] =
+    useState<CorrectiveCatalogState>(loadCorrectiveCatalogState);
 
   const [printRecord, setPrintRecord] = useState<EngineeringRecord | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
-  const [filterCriteria, setFilterCriteria] = useState<RecordFilterCriteria>(INITIAL_FILTERS);
+  const [filterCriteria, setFilterCriteria] =
+    useState<RecordFilterCriteria>(INITIAL_FILTERS);
+
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  const pmScheduleSummary = useMemo(
+    () => collectFleetPmSchedule(machines, todayIso),
+    [machines, todayIso]
+  );
+
+  const overduePmBadgeCount =
+    pmScheduleSummary.overdueCount + pmScheduleSummary.dueTodayCount;
 
   const resetFilters = useCallback(() => {
     setFilterCriteria(INITIAL_FILTERS);
@@ -206,10 +236,10 @@ export default function App() {
   const typeFilterOptions = useMemo<SelectOption<'ALL' | RecordType>[]>(
     () => [
       { value: 'ALL', label: 'Tous les types (3)' },
-      ...(['corrective', 'preventive', 'note'] as const).map((t) => ({
-        value: t,
-        label: RECORD_TYPE_META[t].label,
-        dotColor: RECORD_TYPE_META[t].dotColor,
+      ...(['corrective', 'preventive', 'note'] as const).map((tp) => ({
+        value: tp,
+        label: RECORD_TYPE_META[tp].label,
+        dotColor: RECORD_TYPE_META[tp].dotColor,
       })),
     ],
     []
@@ -224,7 +254,11 @@ export default function App() {
       else if (r.type === 'preventive') preventive++;
       else if (r.type === 'note') note++;
     }
-    return { correctiveCount: corrective, preventiveCount: preventive, noteCount: note };
+    return {
+      correctiveCount: corrective,
+      preventiveCount: preventive,
+      noteCount: note,
+    };
   }, [records]);
 
   const activeAdvancedFilterCount =
@@ -254,23 +288,72 @@ export default function App() {
     []
   );
 
-  const handleOpenNewEditor = useCallback((forMachineId: string | null = null) => {
-    setEditingRecord(null);
-    setPreselectedMachineId(forMachineId);
-    setActiveTab('editor');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const handleOpenNewWizard = useCallback(
+    (forMachineId: string | null = null, initialType: RecordType = 'corrective') => {
+      setIsQuickActionOpen(false);
+      setEditingRecord(null);
+      setWizardInitialType(initialType);
+      setPreselectedMachineId(forMachineId);
+      setIsWizardOpen(true);
+    },
+    []
+  );
+
+  const handleSelectQuickAction = useCallback(
+    (actionId: QuickActionId) => {
+      setIsQuickActionOpen(false);
+      setIsNavigationSheetOpen(false);
+      switch (actionId) {
+        case 'new_corrective':
+          handleOpenNewWizard(activeDossierMachineId, 'corrective');
+          return;
+        case 'new_preventive':
+          handleOpenNewWizard(activeDossierMachineId, 'preventive');
+          return;
+        case 'new_note':
+          handleOpenNewWizard(activeDossierMachineId, 'note');
+          return;
+        case 'schedule_pm':
+          setPreventiveSubTab('assign');
+          setPmSubTabTrigger((n) => n + 1);
+          setActiveTab('preventive');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        case 'mount_component':
+          setComponentMountTrigger((n) => n + 1);
+          setActiveTab('components');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        case 'create_spare':
+          setSpareCreateTrigger((n) => n + 1);
+          setActiveTab('spares');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        case 'create_machine':
+          setActiveDossierMachineId(null);
+          setMachineCreateTrigger((n) => n + 1);
+          setActiveTab('machines');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        case 'update_meter':
+          setActiveDossierMachineId(null);
+          setMachineMeterTrigger((n) => n + 1);
+          setActiveTab('machines');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+      }
+    },
+    [activeDossierMachineId, handleOpenNewWizard]
+  );
 
   const handleEditRecord = useCallback((record: EngineeringRecord) => {
     setEditingRecord(record);
     setPreselectedMachineId(record.machineId);
-    setActiveTab('editor');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setIsWizardOpen(true);
   }, []);
 
   const handleDuplicateRecord = useCallback(
     (record: EngineeringRecord) => {
-      const todayIso = new Date().toISOString().slice(0, 10);
       const duplicated: EngineeringRecord = {
         ...record,
         id: '',
@@ -284,11 +367,53 @@ export default function App() {
       };
       setEditingRecord(duplicated);
       setPreselectedMachineId(record.machineId);
-      setActiveTab('editor');
-      showToast('Entrée dupliquée dans l’éditeur.');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setIsWizardOpen(true);
+      showToast('Entrée dupliquée dans l’assistant.');
     },
-    [records, showToast]
+    [records, showToast, todayIso]
+  );
+
+  const handleLaunchPlaybookInWizard = useCallback(
+    (pb: CorrectivePlaybookItem) => {
+      const nowIso = new Date().toISOString();
+      const firstMachineId = machines[0]?.id || '';
+      const draft: EngineeringRecord = {
+        id: '',
+        refNumber: generateReportReference('corrective', todayIso, records),
+        machineId: firstMachineId,
+        type: 'corrective',
+        date: todayIso,
+        title: pb.title,
+        status: 'Opérationnel',
+        downtime: '1h 00min',
+        interventionDuration: '1h 00min',
+        technician: 'Youssef — Ingénieur Maintenance',
+        summary: `Intervention corrective suivant fiche réflexe ${pb.code}.`,
+        rca: [
+          {
+            id: `rca_pb_${Date.now()}`,
+            comp: pb.code,
+            constat: pb.title,
+            impact: pb.standardSteps[0] || pb.maintenanceActionCode,
+            failureModeCode: pb.failureModeCode,
+            failureCauseCode: pb.failureCauseCode,
+            maintenanceActionCode: pb.maintenanceActionCode,
+          },
+        ],
+        actions: pb.standardSteps.map((s) => `• ${s}`).join('\n'),
+        recommendations: '',
+        safetyNote: pb.safetyLotoNote,
+        customFields: [],
+        revision: 1,
+        isApproved: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setEditingRecord(draft);
+      setPreselectedMachineId(firstMachineId);
+      setIsWizardOpen(true);
+    },
+    [machines, records, todayIso]
   );
 
   const handleApproveRecord = useCallback(
@@ -302,14 +427,11 @@ export default function App() {
   const handleSaveRecord = useCallback(
     async (savedRecord: EngineeringRecord, openPrintPreview = false) => {
       const existed = await saveRecord(savedRecord);
+      triggerHaptic('success');
       setEditingRecord(null);
+      setIsWizardOpen(false);
       setPrintRecord(savedRecord);
 
-      if (activeDossierMachineId === savedRecord.machineId) {
-        setActiveTab('machines');
-      } else {
-        setActiveTab('journal');
-      }
       if (openPrintPreview) {
         setIsPrintModalOpen(true);
       }
@@ -319,12 +441,13 @@ export default function App() {
           : `Nouveau rapport « ${savedRecord.refNumber} » enregistré.`
       );
     },
-    [activeDossierMachineId, saveRecord, showToast]
+    [saveRecord, showToast]
   );
 
   const handleSaveMachine = useCallback(
     async (savedMachine: Parameters<typeof saveMachine>[0]) => {
       const existed = await saveMachine(savedMachine);
+      triggerHaptic('success');
       showToast(
         existed
           ? `Machine ${savedMachine.code} mise à jour.`
@@ -334,21 +457,50 @@ export default function App() {
     [saveMachine, showToast]
   );
 
+  const handleCompletePmOneTap = useCallback(
+    async (machineId: string, pmPlanId: string, executionDateIso: string) => {
+      const generatedRecord = await completePmPlanOneTap(
+        machineId,
+        pmPlanId,
+        executionDateIso
+      );
+      if (generatedRecord) {
+        triggerHaptic('success');
+        showToast(`PM validée ✓ — Fiche ${generatedRecord.refNumber} enregistrée.`);
+      }
+    },
+    [completePmPlanOneTap, showToast]
+  );
+
+  const handleUpdateMachineMeter = useCallback(
+    async (
+      machineId: string,
+      operatingHours: number,
+      dailyOperatingHours?: number
+    ) => {
+      await updateMachineOperatingHours(
+        machineId,
+        operatingHours,
+        dailyOperatingHours
+      );
+      triggerHaptic('light');
+      showToast(`Compteur machine mis à jour : ${operatingHours} h.`);
+    },
+    [updateMachineOperatingHours, showToast]
+  );
+
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
+    triggerHaptic('warning');
     if (deleteTarget.kind === 'record') {
       await deleteRecord(deleteTarget.record.id);
-      if (printRecord?.id === deleteTarget.record.id) {
-        setPrintRecord(null);
-      }
+      if (printRecord?.id === deleteTarget.record.id) setPrintRecord(null);
       showToast(`Entrée « ${deleteTarget.record.title} » supprimée.`);
     } else {
       if (activeDossierMachineId === deleteTarget.machine.id) {
         setActiveDossierMachineId(null);
       }
-      if (printRecord?.machineId === deleteTarget.machine.id) {
-        setPrintRecord(null);
-      }
+      if (printRecord?.machineId === deleteTarget.machine.id) setPrintRecord(null);
       await deleteMachineWithRecords(deleteTarget.machine.id);
       showToast(`Machine ${deleteTarget.machine.code} et ses entrées supprimées.`);
     }
@@ -373,21 +525,46 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  // Process PWA Shortcut & QR URL deep links (?action=new_corrective, ?machine=ELV-06) once loaded
+  useEffect(() => {
+    if (!isLoaded || didHandleDeepLinkRef.current || typeof window === 'undefined') {
+      return;
+    }
+    didHandleDeepLinkRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const machineParam = params.get('machine') || params.get('code');
+    const actionParam = params.get('action');
+
+    if (machineParam) {
+      const matched = parseMachineQrPayload(machineParam, machines);
+      if (matched) {
+        handleOpenMachineDossier(matched.id);
+      }
+    }
+
+    if (actionParam === 'new_corrective') {
+      handleOpenNewWizard(null, 'corrective');
+    } else if (actionParam === 'new_preventive') {
+      handleOpenNewWizard(null, 'preventive');
+    } else if (actionParam === 'new_note') {
+      handleOpenNewWizard(null, 'note');
+    } else if (actionParam === 'scan_qr') {
+      setIsQrScannerOpen(true);
+    }
+  }, [handleOpenMachineDossier, handleOpenNewWizard, isLoaded, machines]);
+
   const handleRestoreSeed = useCallback(async () => {
     await restoreSeedData();
     resetFilters();
     showToast('Données de démonstration restaurées.');
   }, [resetFilters, restoreSeedData, showToast]);
 
-  const handleQuickExportHeader = useCallback(() => {
-    downloadLedgerBackupJson(machines, records, auditLogs, spareParts);
-    showToast('Sauvegarde JSON v2.2 exportée (BOM, fiches & SKUs).');
-  }, [auditLogs, machines, records, spareParts, showToast]);
-
   const handleExecutePmPlan = useCallback(
-    (m: (typeof machines)[number], pm: NonNullable<(typeof machines)[number]['pmPlans']>[number]) => {
+    (
+      m: (typeof machines)[number],
+      pm: NonNullable<(typeof machines)[number]['pmPlans']>[number]
+    ) => {
       const nowIso = new Date().toISOString();
-      const todayIso = nowIso.slice(0, 10);
       const pmDraft: EngineeringRecord = {
         id: '',
         refNumber: generateReportReference('preventive', todayIso, records),
@@ -396,20 +573,37 @@ export default function App() {
         date: todayIso,
         title: `[${pm.taskCode}] ${pm.title}`,
         status: 'Opérationnel',
-        downtime: pm.machineCondition === 'SHUTDOWN' ? '0h 45min (Arrêt PM)' : '0h 00min',
+        downtime:
+          pm.machineCondition === 'SHUTDOWN' ? '0h 45min (Arrêt PM)' : '0h 00min',
         interventionDuration: '0h 45min',
         technician: 'Youssef — Ingénieur Maintenance',
-        summary: `Exécution de la gamme préventive héritée ${pm.taskCode} (${pm.isoActivity} · ${pm.strategy === 'CBM' ? 'Conditionnel CBM' : 'Systématique'}) sur l’assemblage IEC 81346 ${pm.bomNodeTag}.`,
+        summary: `Exécution de la gamme préventive ${pm.taskCode} (${pm.isoActivity} · ${
+          pm.strategy === 'CBM' ? 'Conditionnel CBM' : 'Systématique'
+        }) sur l’assemblage IEC 81346 ${pm.bomNodeTag}.`,
         rca: [],
         actions: `• Exécution gamme ${pm.taskCode} sur ${pm.bomNodeTag}.\n• Critère d’acceptation ISO 14224 vérifié : ${pm.acceptanceCriteria}`,
-        recommendations: `Prochaine échéance : dans ${pm.frequencyValue} ${pm.frequencyUnit === 'DAYS' ? 'jours' : pm.frequencyUnit === 'HOURS' ? 'heures' : 'cycles'}.`,
+        recommendations: `Prochaine échéance : dans ${pm.frequencyValue} ${
+          pm.frequencyUnit === 'DAYS'
+            ? 'jours'
+            : pm.frequencyUnit === 'HOURS'
+            ? 'heures'
+            : 'cycles'
+        }.`,
         safetyNote:
           pm.machineCondition === 'SHUTDOWN'
             ? `Machine consignée à l’arrêt (LOTO) pour exécution gamme ${pm.taskCode}.`
             : `Contrôle métrologique en marche selon gamme ${pm.taskCode}.`,
         customFields: [
-          { id: 'cf_pm_tag', label: 'Tag Assemblage IEC 81346', value: pm.bomNodeTag },
-          { id: 'cf_pm_crit', label: 'Critère d’acceptation', value: pm.acceptanceCriteria },
+          {
+            id: 'cf_pm_tag',
+            label: 'Tag Assemblage IEC 81346',
+            value: pm.bomNodeTag,
+          },
+          {
+            id: 'cf_pm_crit',
+            label: 'Critère d’acceptation',
+            value: pm.acceptanceCriteria,
+          },
         ],
         revision: 1,
         isApproved: false,
@@ -418,11 +612,59 @@ export default function App() {
       };
       setEditingRecord(pmDraft);
       setPreselectedMachineId(m.id);
-      setActiveTab('editor');
-      showToast(`Gamme ${pm.taskCode} chargée dans l’éditeur.`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setIsWizardOpen(true);
+      showToast(`Gamme ${pm.taskCode} chargée dans l’assistant.`);
     },
-    [records, showToast]
+    [records, showToast, todayIso]
+  );
+
+  // Catalog mutators (persist to localStorage)
+  const handleAddFailureMode = useCallback(
+    (input: Parameters<typeof addFailureModeToCatalog>[1]) => {
+      const res = addFailureModeToCatalog(correctiveCatalog, input);
+      if (!res.ok) return { ok: false, error: res.error };
+      setCorrectiveCatalog(res.state);
+      saveCorrectiveCatalogState(res.state);
+      showToast(`Mode ISO « ${input.code.toUpperCase()} » ajouté.`);
+      return { ok: true };
+    },
+    [correctiveCatalog, showToast]
+  );
+
+  const handleAddFailureCause = useCallback(
+    (input: Parameters<typeof addFailureCauseToCatalog>[1]) => {
+      const res = addFailureCauseToCatalog(correctiveCatalog, input);
+      if (!res.ok) return { ok: false, error: res.error };
+      setCorrectiveCatalog(res.state);
+      saveCorrectiveCatalogState(res.state);
+      showToast(`Cause « ${input.code.toUpperCase()} » ajoutée.`);
+      return { ok: true };
+    },
+    [correctiveCatalog, showToast]
+  );
+
+  const handleAddMaintenanceAction = useCallback(
+    (input: Parameters<typeof addMaintenanceActionToCatalog>[1]) => {
+      const res = addMaintenanceActionToCatalog(correctiveCatalog, input);
+      if (!res.ok) return { ok: false, error: res.error };
+      setCorrectiveCatalog(res.state);
+      saveCorrectiveCatalogState(res.state);
+      showToast(`Action « ${input.code.toUpperCase()} » ajoutée.`);
+      return { ok: true };
+    },
+    [correctiveCatalog, showToast]
+  );
+
+  const handleAddPreventiveProcedure = useCallback(
+    (input: Parameters<typeof addPreventiveProcedureToCatalog>[1]) => {
+      const res = addPreventiveProcedureToCatalog(correctiveCatalog, input);
+      if (!res.ok) return { ok: false, error: res.error };
+      setCorrectiveCatalog(res.state);
+      saveCorrectiveCatalogState(res.state);
+      showToast(`Procédure « ${res.created.code} » enregistrée.`);
+      return { ok: true };
+    },
+    [correctiveCatalog, showToast]
   );
 
   const { componentsCount, pmPlansCount } = useMemo(() => {
@@ -435,460 +677,570 @@ export default function App() {
     return { componentsCount: comps, pmPlansCount: pms };
   }, [machines]);
 
+  const correctiveCodesCount =
+    correctiveCatalog.failureModes.length +
+    correctiveCatalog.failureCauses.length +
+    correctiveCatalog.playbooks.length;
+
   const activePrintRecord = printRecord || records[0] || SEED_RECORDS[0];
   const activePrintMachine = machineMap.get(activePrintRecord?.machineId || '');
 
-  const mobilePageTitle =
+  const pageTitle =
     activeTab === 'dashboard'
-      ? 'Tableau de Bord GMAO'
+      ? t('titleDashboard')
+      : activeTab === 'preventive'
+      ? t('titlePreventive')
       : activeTab === 'journal'
-      ? 'Archives & Journal Technique'
-      : activeTab === 'editor'
-      ? editingRecord
-        ? 'Modifier la fiche'
-        : 'Nouvelle fiche'
+      ? t('titleArchives')
       : activeTab === 'machines'
       ? activeDossierMachineId
         ? `Dossier ${machineMap.get(activeDossierMachineId)?.code || ''}`
-        : 'Parc Machines & Dossiers IEC 81346'
+        : t('titleMachines')
       : activeTab === 'components'
-      ? 'Catalogue Composants & Arborescence BOM'
+      ? t('titleComponents')
       : activeTab === 'spares'
-      ? 'Catalogue Pièces de Rechange (eCl@ss / ISO 8000)'
-      : activeTab === 'preventive'
-      ? 'Maintenance Préventive & Catalogue Gammes EN 13306'
-      : 'Données & PWA';
+      ? t('titleSpares')
+      : activeTab === 'corrective_catalog'
+      ? t('titleCorrectiveCatalog')
+      : activeTab === 'stats'
+      ? t('titleStats')
+      : t('titleBackup');
+
+  const showFab =
+    !isWizardOpen &&
+    !isNavigationSheetOpen &&
+    !isPrintModalOpen &&
+    !isQrScannerOpen &&
+    activeTab !== 'backup';
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[#F2F4F7] text-[#0F172A] theme-transition">
-      {showSplash && (
-        <SplashScreen
-          isDataReady={isLoaded}
+    <div className="min-h-dvh w-full bg-[#E5EAF2] text-[#0F172A] theme-transition flex justify-center">
+      {/* STRICT LOCKED MOBILE PHONE SHELL (max-w-[430px] everywhere) */}
+      <div className="w-full max-w-[430px] min-h-dvh flex flex-col bg-[#F2F4F7] shadow-[0_0_60px_-15px_rgba(15,23,42,0.22)] relative">
+        {showSplash && (
+          <SplashScreen
+            isDataReady={isLoaded}
+            storageBackend={storageBackend}
+            onComplete={() => setShowSplash(false)}
+          />
+        )}
+
+        <PWAUpdatePrompt />
+
+        <AppHeader
+          activeTab={activeTab}
+          isOnline={isOnline}
           storageBackend={storageBackend}
-          onComplete={() => setShowSplash(false)}
+          theme={theme}
+          language={language}
+          t={t}
+          onToggleTheme={toggleTheme}
+          onToggleLanguage={toggleLanguage}
+          onSelectTab={(tab) => {
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setActiveTab(tab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
         />
-      )}
 
-      <PWAUpdatePrompt />
-
-      <AppHeader
-        activeTab={activeTab}
-        recordsCount={records.length}
-        machinesCount={machines.length}
-        componentsCount={componentsCount}
-        sparesCount={spareParts.length}
-        pmPlansCount={pmPlansCount}
-        isOnline={isOnline}
-        storageBackend={storageBackend}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onSelectTab={setActiveTab}
-        onOpenNewEditor={() => handleOpenNewEditor(null)}
-        onOpenMachines={() => {
-          setActiveDossierMachineId(null);
-          setActiveTab('machines');
-        }}
-        onQuickExport={handleQuickExportHeader}
-      />
-
-      {toastMessage && (
-        <div
-          role="status"
-          className="fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 md:left-auto md:right-6 md:translate-x-0 z-40 w-[calc(100%-2rem)] max-w-sm rounded-full bg-[#0F172A] text-white px-5 py-3 text-xs font-semibold shadow-xl flex items-center justify-between gap-3 no-print"
-        >
-          <span className="truncate">{toastMessage}</span>
-          <button
-            type="button"
-            onClick={clearToast}
-            aria-label="Fermer la notification"
-            className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+        {toastMessage && (
+          <div
+            role="status"
+            className="fixed bottom-[140px] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[398px] rounded-full bg-[#0F172A] text-white px-4 py-2.5 text-xs font-semibold shadow-xl flex items-center justify-between gap-2 no-print"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      <main className="flex-1 flex flex-col justify-between w-full max-w-[1120px] mx-auto px-3.5 sm:px-6 pt-3 pb-28 md:pb-8 no-print">
-        <div className="flex-1 flex flex-col">
-        <motion.div
-
-          key={`title-${activeTab}-${activeDossierMachineId || 'root'}`}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-          className="flex items-end justify-between gap-3 px-1 pb-3"
-        >
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-              {mobilePageTitle}
-            </h1>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5">
-              <span className="font-mono font-semibold text-[#0369A1] tabular-nums">
-                {records.length} fiche(s)
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">{machines.length} machine(s)</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">{componentsCount} organe(s) BOM</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">{spareParts.length} SKU(s)</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono text-[11px]">
-                {!isLoaded
-                  ? 'Chargement...'
-                  : storageDiagnostics.persisted
-                  ? `${storageBackend} Protégé`
-                  : `${storageBackend} Local`}
-                {isInstalled ? ' · App PWA' : ''}
-              </span>
-            </div>
-          </div>
-
-          {(activeTab === 'dashboard' || activeTab === 'journal') && (
+            <span className="truncate">{toastMessage}</span>
             <button
               type="button"
-              onClick={() => handleOpenNewEditor(null)}
-              className="md:hidden min-h-[42px] px-3.5 py-2 rounded-full bg-[#0369A1] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs active:scale-[0.97] transition-transform shrink-0 cursor-pointer"
+              onClick={clearToast}
+              aria-label="Fermer la notification"
+              className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
             >
-              <FilePlus2 className="w-4 h-4" />
-              <span>Nouvelle</span>
+              <X className="w-4 h-4" />
             </button>
-          )}
-        </motion.div>
+          </div>
+        )}
 
-        <AnimatePresence mode="wait">
-          {activeTab === 'dashboard' && (
+        <main className="flex-1 flex flex-col justify-between w-full px-3 pt-1.5 pb-28 no-print">
+          <div className="flex-1 flex flex-col">
+            {/* Compact Mobile Page Title */}
             <motion.div
-              key="tab-dashboard"
-              initial={{ opacity: 0, y: 10 }}
+              key={`title-${activeTab}-${activeDossierMachineId || 'root'}-${language}`}
+              initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.2 }}
+              className="flex items-end justify-between gap-2 px-1 pb-2"
             >
-              <DashboardView
-                machines={machines}
-                records={records}
-                machineMap={machineMap}
-                onOpenArchiveMonth={handleOpenArchiveMonth}
-                onOpenArchiveByType={handleOpenArchiveByType}
-                onOpenMachineDossier={handleOpenMachineDossier}
-                onNewRecordForMachine={handleOpenNewEditor}
-                onOpenPrintModal={handleOpenPrintModal}
-                onEditRecord={handleEditRecord}
-              />
+              <div className="min-w-0">
+                <h1 className="text-lg font-extrabold text-slate-900 tracking-tight leading-tight truncate">
+                  {pageTitle}
+                </h1>
+                <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500 mt-0.5 font-mono">
+                  <span className="font-bold text-[#0369A1]">{records.length} fiches</span>
+                  <span>·</span>
+                  <span>{machines.length} mach.</span>
+                  <span>·</span>
+                  <span>{spareParts.length} SKUs</span>
+                  {isInstalled && <span>· PWA</span>}
+                </div>
+              </div>
+              <span className="font-mono text-[9.5px] font-bold text-slate-500 bg-white/80 border border-slate-200/80 px-2 py-0.5 rounded-full shrink-0">
+                {!isLoaded
+                  ? '...'
+                  : storageDiagnostics.persisted
+                  ? `${storageBackend} OK`
+                  : storageBackend}
+              </span>
             </motion.div>
-          )}
 
-          {activeTab === 'journal' && (
-            <motion.div
-              key="tab-journal"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-              className="space-y-3.5"
-            >
-              <JournalFiltersCard
-                filterCriteria={filterCriteria}
-                onChangeFilters={setFilterCriteria}
-                onResetFilters={resetFilters}
-                onOpenMobileFilters={() => setIsMobileFilterSheetOpen(true)}
-                totalRecordsCount={records.length}
-                filteredCount={filteredRecords.length}
-                correctiveCount={correctiveCount}
-                preventiveCount={preventiveCount}
-                noteCount={noteCount}
-                activeAdvancedFilterCount={activeAdvancedFilterCount}
-                machinesCount={machines.length}
-                machineFilterOptions={machineFilterOptions}
-                familyFilterOptions={familyFilterOptions}
-                statusFilterOptions={statusFilterOptions}
-                monthFilterOptions={monthFilterOptions}
-              />
-
-              {filteredRecords.length === 0 ? (
+            <AnimatePresence mode="wait">
+              {activeTab === 'dashboard' && (
                 <motion.div
-                  initial={{ opacity: 0, y: 12 }}
+                  key="tab-dashboard"
+                  initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-                  className="bg-white border border-slate-900/[0.06] rounded-[26px] p-8 text-center"
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
                 >
-                  <ClipboardList className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-                  <h3 className="text-sm font-bold text-slate-800">
-                    Aucune entrée technique ne correspond aux critères
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1 mb-4">
-                    Modifiez vos filtres (mois, machine, catégorie) ou rédigez un nouveau rapport
-                    d’intervention.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="min-h-[44px] px-5 py-2 rounded-full bg-[#0369A1] text-white text-xs font-bold hover:bg-[#0284C7] transition-colors cursor-pointer"
-                  >
-                    Réinitialiser les filtres
-                  </button>
+                  <DashboardView
+                    machines={machines}
+                    records={records}
+                    machineMap={machineMap}
+                    t={t}
+                    onCompletePmOneTap={handleCompletePmOneTap}
+                    onExecutePmPlan={handleExecutePmPlan}
+                    onOpenPreventiveCalendar={() => {
+                      setPreventiveSubTab('calendar');
+                      setActiveTab('preventive');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    onOpenStatsView={() => {
+                      setActiveTab('stats');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    onOpenArchiveMonth={handleOpenArchiveMonth}
+                    onOpenMachineDossier={handleOpenMachineDossier}
+                    onNewRecordForMachine={handleOpenNewWizard}
+                    onOpenPrintModal={handleOpenPrintModal}
+                    onEditRecord={handleEditRecord}
+                  />
                 </motion.div>
-              ) : (
-                <MonthlyArchiveList
-                  records={filteredRecords}
-                  machineMap={machineMap}
-                  selectedMonth={filterCriteria.month || 'ALL'}
-                  onSelectMonthFilter={(monthKey) =>
-                    setFilterCriteria((prev) => ({ ...prev, month: monthKey }))
-                  }
-                  onOpenPrintModal={handleOpenPrintModal}
-                  onEditRecord={handleEditRecord}
-                  onDuplicateRecord={handleDuplicateRecord}
-                  onDeleteRecord={(r) => setDeleteTarget({ kind: 'record', record: r })}
-                  onOpenMachineDossier={handleOpenMachineDossier}
-                  onApproveRecord={handleApproveRecord}
-                />
               )}
-            </motion.div>
-          )}
 
-          {activeTab === 'editor' && (
-            <motion.div
-              key="tab-editor"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <EntryEditor
-                  machines={machines}
-                  existingRecords={records}
-                  spareParts={spareParts}
-                  initialRecord={editingRecord}
-                  preselectedMachineId={preselectedMachineId}
-                  onSaveRecord={handleSaveRecord}
-                  onAddSparePart={(draft) => {
-                    const created = addSparePartToCatalogue(draft);
-                    showToast(`Pièce ${created.sku} (${created.groupNoun}) créée au catalogue.`);
-                    return created;
-                  }}
-                  onCancel={() => {
-                    setEditingRecord(null);
-                    setActiveTab('journal');
-                  }}
-                  onNavigateToMachines={() => setActiveTab('machines')}
-                />
-              </Suspense>
-            </motion.div>
-          )}
+              {activeTab === 'stats' && (
+                <motion.div
+                  key="tab-stats"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <StatsView
+                    machines={machines}
+                    records={records}
+                    machineMap={machineMap}
+                    t={t}
+                    onOpenArchiveMonth={handleOpenArchiveMonth}
+                    onOpenArchiveByType={handleOpenArchiveByType}
+                    onOpenMachineDossier={handleOpenMachineDossier}
+                    onEditRecord={handleEditRecord}
+                  />
+                </motion.div>
+              )}
 
-          {activeTab === 'machines' && (
-            <motion.div
-              key="tab-machines"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <MachineRegistryView
-                  machines={machines}
-                  records={records}
-                  spareParts={spareParts}
-                  activeDossierMachineId={activeDossierMachineId}
-                  onSelectDossierMachine={setActiveDossierMachineId}
-                  onSaveMachine={handleSaveMachine}
-                  onDeleteMachine={(m) => {
-                    const linkedCount = records.filter((r) => r.machineId === m.id).length;
-                    setDeleteTarget({
-                      kind: 'machine',
-                      machine: m,
-                      linkedRecordsCount: linkedCount,
-                    });
-                  }}
-                  onNewRecordForMachine={(mId) => handleOpenNewEditor(mId)}
-                  onExecutePmPlan={handleExecutePmPlan}
-                  onInstallTemplate={async (mId, tplId, opts) => {
-                    const tag = await installAssemblyTemplate(mId, tplId, opts);
-                    if (tag) {
-                      showToast(`Assemblage ${tag} installé + Gammes PM générées.`);
+              {activeTab === 'preventive' && (
+                <motion.div
+                  key="tab-preventive"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <PreventiveCatalogView
+                    machines={machines}
+                    records={records}
+                    spareParts={spareParts}
+                    machineMap={machineMap}
+                    correctiveCatalog={correctiveCatalog}
+                    initialSubTab={preventiveSubTab}
+                    subTabTrigger={pmSubTabTrigger}
+                    t={t}
+                    onCompletePmOneTap={handleCompletePmOneTap}
+                    onExecutePmPlan={handleExecutePmPlan}
+                    onAddCustomPmPlan={async (input) => {
+                      const created = await addCustomPmPlanToMachine(input);
+                      if (created) {
+                        showToast(`Gamme ${created.taskCode} planifiée sur le calendrier.`);
+                      }
+                      return created;
+                    }}
+                    onAddPreventiveProcedure={handleAddPreventiveProcedure}
+                    onUpdateMachineMeter={handleUpdateMachineMeter}
+                    onOpenMachineDossier={handleOpenMachineDossier}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === 'journal' && (
+                <motion.div
+                  key="tab-journal"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                  className="space-y-3"
+                >
+                  <JournalFiltersCard
+                    filterCriteria={filterCriteria}
+                    onChangeFilters={setFilterCriteria}
+                    onResetFilters={resetFilters}
+                    onOpenMobileFilters={() => setIsMobileFilterSheetOpen(true)}
+                    totalRecordsCount={records.length}
+                    filteredCount={filteredRecords.length}
+                    correctiveCount={correctiveCount}
+                    preventiveCount={preventiveCount}
+                    noteCount={noteCount}
+                    activeAdvancedFilterCount={activeAdvancedFilterCount}
+                    availableMonths={availableMonths}
+                    t={t}
+                  />
+
+                  {filteredRecords.length === 0 ? (
+                    <div className="bg-white border border-slate-900/[0.06] rounded-[24px] p-7 text-center">
+                      <ClipboardList className="w-7 h-7 text-slate-400 mx-auto mb-2" />
+                      <h3 className="text-xs font-bold text-slate-800">
+                        {t('archivesEmpty')}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="mt-3 min-h-[42px] px-5 rounded-full bg-[#0369A1] text-white text-xs font-bold cursor-pointer"
+                      >
+                        {t('archivesReset')}
+                      </button>
+                    </div>
+                  ) : (
+                    <MonthlyArchiveList
+                      records={filteredRecords}
+                      machineMap={machineMap}
+                      selectedMonth={filterCriteria.month || 'ALL'}
+                      onSelectMonthFilter={(monthKey) =>
+                        setFilterCriteria((prev) => ({ ...prev, month: monthKey }))
+                      }
+                      onOpenPrintModal={handleOpenPrintModal}
+                      onEditRecord={handleEditRecord}
+                      onDuplicateRecord={handleDuplicateRecord}
+                      onDeleteRecord={(r) =>
+                        setDeleteTarget({ kind: 'record', record: r })
+                      }
+                      onOpenMachineDossier={handleOpenMachineDossier}
+                      onApproveRecord={handleApproveRecord}
+                    />
+                  )}
+                </motion.div>
+              )}
+
+              {activeTab === 'machines' && (
+                <motion.div
+                  key="tab-machines"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <MachineRegistryView
+                    machines={machines}
+                    records={records}
+                    spareParts={spareParts}
+                    activeDossierMachineId={activeDossierMachineId}
+                    t={t}
+                    onSelectDossierMachine={setActiveDossierMachineId}
+                    onSaveMachine={handleSaveMachine}
+                    onDeleteMachine={(m) => {
+                      const linkedCount = records.filter(
+                        (r) => r.machineId === m.id
+                      ).length;
+                      setDeleteTarget({
+                        kind: 'machine',
+                        machine: m,
+                        linkedRecordsCount: linkedCount,
+                      });
+                    }}
+                    onUpdateMachineMeter={handleUpdateMachineMeter}
+                    onNewRecordForMachine={(mId) => handleOpenNewWizard(mId)}
+                    onExecutePmPlan={handleExecutePmPlan}
+                    onInstallTemplate={async (mId, tplId, opts) => {
+                      const tag = await installAssemblyTemplate(mId, tplId, opts);
+                      if (tag) {
+                        showToast(`Assemblage ${tag} installé + Gammes PM générées.`);
+                      }
+                      return tag;
+                    }}
+                    onOpenSparesCatalog={() => setActiveTab('spares')}
+                    onOpenPrintModal={handleOpenPrintModal}
+                    onEditRecord={handleEditRecord}
+                    onDuplicateRecord={handleDuplicateRecord}
+                    onDeleteRecord={(r) =>
+                      setDeleteTarget({ kind: 'record', record: r })
                     }
-                    return tag;
-                  }}
-                  onOpenSparesCatalog={() => setActiveTab('spares')}
-                  onOpenPrintModal={handleOpenPrintModal}
-                  onEditRecord={handleEditRecord}
-                  onDuplicateRecord={handleDuplicateRecord}
-                  onDeleteRecord={(r) => setDeleteTarget({ kind: 'record', record: r })}
-                  onApproveRecord={handleApproveRecord}
-                />
-              </Suspense>
-            </motion.div>
-          )}
+                    onApproveRecord={handleApproveRecord}
+                    onOpenQrScanner={() => {
+                      triggerHaptic('light');
+                      setIsQrScannerOpen(true);
+                    }}
+                    openCreateTrigger={machineCreateTrigger}
+                    openMeterTrigger={machineMeterTrigger}
+                  />
+                </motion.div>
+              )}
 
-          {activeTab === 'components' && (
-            <motion.div
-              key="tab-components"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <ComponentsCatalogView
-                  machines={machines}
-                  spareParts={spareParts}
-                  onOpenMachineDossier={handleOpenMachineDossier}
-                  onNewRecordForMachine={(mId) => handleOpenNewEditor(mId)}
-                  onInstallTemplate={async (mId, tplId, opts) => {
-                    const tag = await installAssemblyTemplate(mId, tplId, opts);
-                    if (tag) {
-                      showToast(`Assemblage ${tag} monté + Gammes PM héritées.`);
-                    }
-                    return tag;
-                  }}
-                />
-              </Suspense>
-            </motion.div>
-          )}
+              {activeTab === 'components' && (
+                <motion.div
+                  key="tab-components"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <ComponentsCatalogView
+                    machines={machines}
+                    spareParts={spareParts}
+                    onOpenMachineDossier={handleOpenMachineDossier}
+                    onNewRecordForMachine={(mId) => handleOpenNewWizard(mId)}
+                    onInstallTemplate={async (mId, tplId, opts) => {
+                      const tag = await installAssemblyTemplate(mId, tplId, opts);
+                      if (tag) {
+                        showToast(`Assemblage ${tag} monté + Gammes PM héritées.`);
+                      }
+                      return tag;
+                    }}
+                    openMountTrigger={componentMountTrigger}
+                  />
+                </motion.div>
+              )}
 
-          {activeTab === 'spares' && (
-            <motion.div
-              key="tab-spares"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <SparePartsCatalogView
-                  spareParts={spareParts}
-                  machines={machines}
-                  onAddSparePart={(draft) => {
-                    const created = addSparePartToCatalogue(draft);
-                    showToast(`Pièce SKU ${created.sku} (${created.groupNoun}) créée au Magasin.`);
-                    return created;
-                  }}
-                  onUpdateSparePartStock={(sku, delta) => {
-                    updateSparePartStock(sku, delta);
-                    showToast(
-                      `Stock SKU ${sku} mis à jour (${delta > 0 ? `+${delta}` : delta}).`
-                    );
-                  }}
-                  onOpenMachineDossier={handleOpenMachineDossier}
-                />
-              </Suspense>
-            </motion.div>
-          )}
+              {activeTab === 'spares' && (
+                <motion.div
+                  key="tab-spares"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <SparePartsCatalogView
+                    spareParts={spareParts}
+                    machines={machines}
+                    onAddSparePart={(draft) => {
+                      const created = addSparePartToCatalogue(draft);
+                      showToast(
+                        `Pièce SKU ${created.sku} (${created.groupNoun}) créée.`
+                      );
+                      return created;
+                    }}
+                    onUpdateSparePartStock={(sku, delta) => {
+                      updateSparePartStock(sku, delta);
+                      triggerHaptic('light');
+                      showToast(
+                        `Stock SKU ${sku} mis à jour (${delta > 0 ? `+${delta}` : delta}).`
+                      );
+                    }}
+                    onOpenMachineDossier={handleOpenMachineDossier}
+                    openCreateTrigger={spareCreateTrigger}
+                  />
+                </motion.div>
+              )}
 
-          {activeTab === 'preventive' && (
-            <motion.div
-              key="tab-preventive"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <PreventiveCatalogView
-                  machines={machines}
-                  records={records}
-                  spareParts={spareParts}
-                  machineMap={machineMap}
-                  onExecutePmPlan={handleExecutePmPlan}
-                  onAddCustomPmPlan={async (input) => {
-                    const created = await addCustomPmPlanToMachine(input);
-                    if (created) {
-                      showToast(`Gamme ${created.taskCode} ajoutée au Catalogue PM.`);
-                    }
-                    return created;
-                  }}
-                  onOpenMachineDossier={handleOpenMachineDossier}
-                  onOpenPrintModal={handleOpenPrintModal}
-                  onEditRecord={handleEditRecord}
-                  onDuplicateRecord={handleDuplicateRecord}
-                  onDeleteRecord={(r) => setDeleteTarget({ kind: 'record', record: r })}
-                  onApproveRecord={handleApproveRecord}
-                />
-              </Suspense>
-            </motion.div>
-          )}
+              {activeTab === 'corrective_catalog' && (
+                <motion.div
+                  key="tab-corrective-catalog"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <CorrectiveCatalogView
+                    catalog={correctiveCatalog}
+                    t={t}
+                    onAddFailureMode={handleAddFailureMode}
+                    onAddFailureCause={handleAddFailureCause}
+                    onAddMaintenanceAction={handleAddMaintenanceAction}
+                    onLaunchPlaybookInWizard={handleLaunchPlaybookInWizard}
+                  />
+                </motion.div>
+              )}
 
-          {activeTab === 'backup' && (
-            <motion.div
-              key="tab-backup"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<TabLoadingFallback />}>
-                <BackupView
-                  machines={machines}
-                  records={records}
-                  auditLogs={auditLogs}
-                  spareParts={spareParts}
-                  storageBackend={storageBackend}
-                  storageDiagnostics={storageDiagnostics}
-                  onRequestPersistentStorage={refreshStorageDiagnostics}
-                  onImportData={importData}
-                  onRestoreSeedData={handleRestoreSeed}
-                />
-              </Suspense>
-            </motion.div>
-          )}
-        </AnimatePresence>
-        </div>
-
-        {/* ConstrainedBox Bottom Distribution Anchor: eliminates dead viewport void on large screens while remaining scrollable on compact viewports */}
-        <footer className="mt-8 pt-4 border-t border-slate-900/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
-          <div className="flex flex-wrap items-center gap-1.5 font-mono">
-            <span className="font-bold text-slate-700">GMAO Field Ledger v2.2</span>
-            <span aria-hidden="true">·</span>
-            <span>ISO 14224 · IEC 81346 · EN 13306 · eCl@ss</span>
+              {activeTab === 'backup' && (
+                <motion.div
+                  key="tab-backup"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <BackupView
+                    machines={machines}
+                    records={records}
+                    auditLogs={auditLogs}
+                    spareParts={spareParts}
+                    overduePmCount={overduePmBadgeCount}
+                    storageBackend={storageBackend}
+                    storageDiagnostics={storageDiagnostics}
+                    onRequestPersistentStorage={refreshStorageDiagnostics}
+                    onOpenQrScanner={() => setIsQrScannerOpen(true)}
+                    onImportData={importData}
+                    onRestoreSeedData={handleRestoreSeed}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
-          <div className="font-mono text-[10.5px] text-slate-500">
-            Rendu Lazy Builder actif (20 éléments/lot + IntersectionObserver + content-visibility)
-          </div>
-        </footer>
-      </main>
 
+          <footer className="mt-5 pt-2.5 border-t border-slate-900/[0.06] text-center text-[10px] font-mono text-slate-500">
+            GMAO Field Ledger · ISO 14224 · IEC 81346 · EN 13306 · eCl@ss
+          </footer>
+        </main>
 
-      <MobileBottomNav
-        activeTab={activeTab}
-        onSelectDashboard={() => setActiveTab('dashboard')}
-        onSelectJournal={() => setActiveTab('journal')}
-        onSelectEditor={() => handleOpenNewEditor(null)}
-        onSelectMachines={() => {
-          setActiveDossierMachineId(null);
-          setActiveTab('machines');
-        }}
-        onSelectBackup={() => setActiveTab('backup')}
-      />
+        {/* FLOATING QUICK-ACTION COMMAND CARD + ROTATING FAB — LOCKED INSIDE 430px FRAME */}
+        <QuickActionFabMenu
+          isOpen={isQuickActionOpen}
+          isVisible={showFab}
+          activeMachineCode={
+            activeDossierMachineId
+              ? machineMap.get(activeDossierMachineId)?.code || null
+              : null
+          }
+          t={t}
+          onToggle={() => {
+            triggerHaptic('light');
+            setIsQuickActionOpen((prev) => !prev);
+          }}
+          onClose={() => setIsQuickActionOpen(false)}
+          onSelectAction={handleSelectQuickAction}
+        />
 
-      <MobileFilterSheet
-        isOpen={isMobileFilterSheetOpen}
-        onClose={() => setIsMobileFilterSheetOpen(false)}
-        filterCriteria={filterCriteria}
-        onChangeFilters={setFilterCriteria}
-        onResetAll={resetFilters}
-        filteredCount={filteredRecords.length}
-        machinesCount={machines.length}
-        machineFilterOptions={machineFilterOptions}
-        familyFilterOptions={familyFilterOptions}
-        typeFilterOptions={typeFilterOptions}
-        statusFilterOptions={statusFilterOptions}
-        monthFilterOptions={monthFilterOptions}
-      />
+        {/* MATCHING 5-TAB FLOATING GLASS BOTTOM NAVIGATION */}
+        <MobileBottomNav
+          activeTab={activeTab}
+          isCatalogSheetOpen={isNavigationSheetOpen}
+          overduePmCount={overduePmBadgeCount}
+          t={t}
+          onSelectDashboard={() => {
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setActiveTab('dashboard');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectPreventive={() => {
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setPreventiveSubTab('calendar');
+            setPmSubTabTrigger((n) => n + 1);
+            setActiveTab('preventive');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectJournal={() => {
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setActiveTab('journal');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectMachines={() => {
+            setIsNavigationSheetOpen(false);
+            setIsQuickActionOpen(false);
+            setActiveDossierMachineId(null);
+            setActiveTab('machines');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenCatalogSheet={() => {
+            setIsQuickActionOpen(false);
+            setIsNavigationSheetOpen((prev) => !prev);
+          }}
+        />
 
-      <DeleteConfirmModal
-        target={deleteTarget}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={handleConfirmDelete}
-      />
+        {/* CLEAN 4-CATALOG BOTTOM SHEET */}
+        <MobileNavigationSheet
+          isOpen={isNavigationSheetOpen}
+          activeTab={activeTab}
+          componentsCount={componentsCount}
+          sparesCount={spareParts.length}
+          pmPlansCount={pmPlansCount}
+          correctiveCodesCount={correctiveCodesCount}
+          t={t}
+          onClose={() => setIsNavigationSheetOpen(false)}
+          onSelectCatalog={(tab) => {
+            if (tab === 'preventive') {
+              setPreventiveSubTab('gammes');
+              setPmSubTabTrigger((n) => n + 1);
+            }
+            setActiveTab(tab);
+          }}
+        />
 
-      {activePrintRecord && (
-        <Suspense fallback={null}>
+        {/* STEP-BY-STEP INTERVENTION WIZARD MODAL */}
+        <EntryWizardModal
+          isOpen={isWizardOpen}
+          machines={machines}
+          existingRecords={records}
+          spareParts={spareParts}
+          correctiveCatalog={correctiveCatalog}
+          initialRecord={editingRecord}
+          initialRecordType={wizardInitialType}
+          preselectedMachineId={preselectedMachineId}
+          t={t}
+          onSaveRecord={handleSaveRecord}
+          onAddSparePart={(draft) => {
+            const created = addSparePartToCatalogue(draft);
+            showToast(`Pièce ${created.sku} (${created.groupNoun}) créée.`);
+            return created;
+          }}
+          onClose={() => {
+            setIsWizardOpen(false);
+            setEditingRecord(null);
+          }}
+          onNavigateToMachines={() => {
+            setIsWizardOpen(false);
+            setActiveTab('machines');
+          }}
+        />
+
+        {/* ARCHIVES ADVANCED FILTER BOTTOM SHEET */}
+        <MobileFilterSheet
+          isOpen={isMobileFilterSheetOpen}
+          onClose={() => setIsMobileFilterSheetOpen(false)}
+          filterCriteria={filterCriteria}
+          onChangeFilters={setFilterCriteria}
+          onResetAll={resetFilters}
+          filteredCount={filteredRecords.length}
+          machinesCount={machines.length}
+          machineFilterOptions={machineFilterOptions}
+          familyFilterOptions={familyFilterOptions}
+          typeFilterOptions={typeFilterOptions}
+          statusFilterOptions={statusFilterOptions}
+          monthFilterOptions={monthFilterOptions}
+        />
+
+        <DeleteConfirmModal
+          target={deleteTarget}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={handleConfirmDelete}
+        />
+
+        <QrMachineScannerModal
+          isOpen={isQrScannerOpen}
+          machines={machines}
+          onClose={() => setIsQrScannerOpen(false)}
+          onMachineFound={(machine) => {
+            setIsQrScannerOpen(false);
+            handleOpenMachineDossier(machine.id);
+            showToast(`Plaque QR reconnue : dossier ${machine.code} ouvert.`);
+          }}
+        />
+
+        {activePrintRecord && (
           <A4ReportSheet
             record={
-              records.find((r) => r.id === activePrintRecord.id) || activePrintRecord
+              records.find((r) => r.id === activePrintRecord.id) ||
+              activePrintRecord
             }
             machine={activePrintMachine}
             spareParts={spareParts}
@@ -897,8 +1249,8 @@ export default function App() {
             onEditRecord={handleEditRecord}
             onApproveRecord={handleApproveRecord}
           />
-        </Suspense>
-      )}
+        )}
+      </div>
     </div>
   );
 }

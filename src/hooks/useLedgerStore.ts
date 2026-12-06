@@ -22,6 +22,7 @@ import {
   instantiateAssemblyTemplateOnMachine,
   upsertSparePartInCatalogue,
 } from '../domain/isoCatalog';
+import { applyOneTapPmCompletion } from '../domain/preventiveCalendarLogic';
 import {
   loadLedgerData,
   persistLedgerData,
@@ -503,11 +504,14 @@ export function useLedgerStore() {
       machineCondition: MachineConditionType;
       acceptanceCriteria: string;
       linkedSparePartSku?: string;
+      nextDueDate?: string;
+      scheduledTime?: string;
+      standardProcedureSteps?: string[];
     }): Promise<MachinePmPlanItem | null> => {
       const targetMachine = machinesRef.current.find((m) => m.id === input.machineId);
       if (!targetMachine) return null;
 
-      const newPlan = buildCustomMachinePmPlan({
+      const basePlan = buildCustomMachinePmPlan({
         machine: targetMachine,
         bomNodeTag: input.bomNodeTag,
         isoActivity: input.isoActivity,
@@ -519,6 +523,17 @@ export function useLedgerStore() {
         acceptanceCriteria: input.acceptanceCriteria,
         linkedSparePartSku: input.linkedSparePartSku,
       });
+
+      const newPlan: MachinePmPlanItem = {
+        ...basePlan,
+        nextDueDate: input.nextDueDate || undefined,
+        scheduledTime: input.scheduledTime || undefined,
+        standardProcedureSteps: input.standardProcedureSteps,
+        lastExecutedMeter:
+          input.frequencyUnit === 'HOURS' || input.frequencyUnit === 'CYCLES'
+            ? targetMachine.operatingHours ?? 0
+            : undefined,
+      };
 
       const updatedMachine: Machine = {
         ...targetMachine,
@@ -542,6 +557,93 @@ export function useLedgerStore() {
       ]);
 
       return newPlan;
+    },
+    [syncData]
+  );
+
+  const completePmPlanOneTap = useCallback(
+    async (
+      machineId: string,
+      pmPlanId: string,
+      executionDateIso: string = new Date().toISOString().slice(0, 10)
+    ): Promise<EngineeringRecord | null> => {
+      const targetMachine = machinesRef.current.find((m) => m.id === machineId);
+      if (!targetMachine) return null;
+      const pmPlan = (targetMachine.pmPlans || []).find((p) => p.id === pmPlanId);
+      if (!pmPlan) return null;
+
+      const { updatedPlan, generatedRecord } = applyOneTapPmCompletion(
+        targetMachine,
+        pmPlan,
+        executionDateIso,
+        recordsRef.current
+      );
+
+      const updatedMachine: Machine = {
+        ...targetMachine,
+        pmPlans: (targetMachine.pmPlans || []).map((p) =>
+          p.id === pmPlanId ? updatedPlan : p
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextMachines = machinesRef.current.map((m) =>
+        m.id === machineId ? updatedMachine : m
+      );
+      const nextRecords = [generatedRecord, ...recordsRef.current];
+
+      const auditEntry = createAuditLogEntry({
+        action: 'RECORD_CREATED',
+        targetCode: `${targetMachine.code} · ${pmPlan.taskCode}`,
+        summary: `Validation 1-clic PM « ${pmPlan.title} » → Rapport ${generatedRecord.refNumber} (prochaine échéance : ${updatedPlan.nextDueDate || 'calculée'}).`,
+      });
+
+      await syncData(nextMachines, nextRecords, [
+        auditEntry,
+        ...auditLogsRef.current,
+      ]);
+
+      return generatedRecord;
+    },
+    [syncData]
+  );
+
+  const updateMachineOperatingHours = useCallback(
+    async (
+      machineId: string,
+      operatingHours: number,
+      dailyOperatingHours?: number
+    ): Promise<void> => {
+      const targetMachine = machinesRef.current.find((m) => m.id === machineId);
+      if (!targetMachine) return;
+      const safeHours = Math.max(0, Math.round(operatingHours));
+      const safeDaily =
+        typeof dailyOperatingHours === 'number' && dailyOperatingHours > 0
+          ? Math.min(24, Math.max(1, Math.round(dailyOperatingHours)))
+          : targetMachine.dailyOperatingHours ?? 8;
+
+      const updatedMachine: Machine = {
+        ...targetMachine,
+        operatingHours: safeHours,
+        dailyOperatingHours: safeDaily,
+        lastMeterUpdatedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextMachines = machinesRef.current.map((m) =>
+        m.id === machineId ? updatedMachine : m
+      );
+
+      const auditEntry = createAuditLogEntry({
+        action: 'MACHINE_UPDATED',
+        targetCode: targetMachine.code,
+        summary: `Relevé compteur horaire ${targetMachine.code} : ${safeHours}h (${safeDaily}h/jour).`,
+      });
+
+      await syncData(nextMachines, recordsRef.current, [
+        auditEntry,
+        ...auditLogsRef.current,
+      ]);
     },
     [syncData]
   );
@@ -573,6 +675,8 @@ export function useLedgerStore() {
     addSparePartToCatalogue,
     updateSparePartStock,
     addCustomPmPlanToMachine,
+    completePmPlanOneTap,
+    updateMachineOperatingHours,
     importData,
     restoreSeedData,
   };

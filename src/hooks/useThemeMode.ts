@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  THEME_BAR_COLORS,
+  updateSystemBarsColor,
+} from '../utils/nativeHardware';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -25,10 +29,7 @@ export function useThemeMode() {
     root.setAttribute('data-theme', theme);
     root.classList.toggle('dark', theme === 'dark');
 
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#0B1120' : '#0369A1');
-    }
+    updateSystemBarsColor(THEME_BAR_COLORS[theme], theme === 'dark');
 
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);

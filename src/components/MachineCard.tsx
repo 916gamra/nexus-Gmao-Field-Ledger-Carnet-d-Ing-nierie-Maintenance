@@ -1,15 +1,28 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { Edit3, FolderOpen, Plus, Trash2 } from 'lucide-react';
-import { Machine } from '../domain/types';
+import {
+  AlertTriangle,
+  Edit3,
+  FilePlus2,
+  FolderOpen,
+  Gauge,
+  Trash2,
+} from 'lucide-react';
+import { Machine, RecordStatus } from '../domain/types';
+import { RECORD_STATUS_COLORS, RECORD_STATUS_TEXT_CLASSES } from '../domain/recordMeta';
+import { TranslationDictionary } from '../i18n/translations';
 
 interface MachineCardProps {
   machine: Machine;
   recordsCount: number;
   lastDate: string | null;
+  latestStatus?: RecordStatus;
+  overduePmCount?: number;
   index?: number;
+  t?: (key: keyof TranslationDictionary) => string;
   onOpenDossier: (machineId: string) => void;
   onNewRecord: (machineId: string) => void;
+  onOpenMeter?: (machine: Machine) => void;
   onEdit: (machine: Machine) => void;
   onDelete: (machine: Machine) => void;
 }
@@ -18,99 +31,140 @@ export const MachineCard: React.FC<MachineCardProps> = ({
   machine,
   recordsCount,
   lastDate,
+  latestStatus = 'Opérationnel',
+  overduePmCount = 0,
   index = 0,
+  t,
   onOpenDossier,
   onNewRecord,
+  onOpenMeter,
   onEdit,
   onDelete,
 }) => {
-  const staggerDelay = Math.min(index * 0.05, 0.35);
+  const staggerDelay = Math.min(index * 0.04, 0.24);
+  const statusDot = RECORD_STATUS_COLORS[latestStatus] || '#047857';
+  const statusTextClass =
+    RECORD_STATUS_TEXT_CLASSES[latestStatus] ||
+    RECORD_STATUS_TEXT_CLASSES['Opérationnel'];
+  const classACount = (machine.bomNodes || []).filter((n) => n.criticality === 'A').length;
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 14 }}
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      whileHover={{ y: -3 }}
       transition={{
-        duration: 0.36,
+        duration: 0.26,
         delay: staggerDelay,
         ease: [0.22, 1, 0.36, 1],
       }}
-      className="bg-white border border-slate-900/[0.06] rounded-[24px] p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_12px_28px_-8px_rgba(15,23,42,0.12)] hover:border-slate-900/12"
+      className="bg-white/95 border border-slate-900/[0.06] rounded-[24px] p-3.5 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.08)] space-y-2.5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Top clickable identity block */}
+      <button
+        type="button"
+        onClick={() => onOpenDossier(machine.id)}
+        className="w-full text-left cursor-pointer group focus:outline-none space-y-1"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: statusDot }}
+              aria-hidden="true"
+            />
+            <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded-md bg-[#E0F2FE] text-[#0369A1] shrink-0">
+              {machine.code}
+            </span>
+            <span className={`text-[10.5px] font-bold truncate ${statusTextClass}`}>
+              {latestStatus}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {overduePmCount > 0 && (
+              <span className="font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-[#BE123C] inline-flex items-center gap-0.5">
+                <AlertTriangle className="w-2.5 h-2.5" />
+                {overduePmCount} PM
+              </span>
+            )}
+            {classACount > 0 && (
+              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-[#B45309] border border-amber-200/80">
+                Cl.A:{classACount}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <h3 className="text-sm font-extrabold text-slate-900 group-hover:text-[#0369A1] transition-colors leading-snug">
+          {machine.name}
+        </h3>
+
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+          <span className="truncate">
+            {machine.family}
+            {machine.zone ? ` · ${machine.zone}` : ''}
+          </span>
+          <span className="font-mono text-[10.5px] text-slate-600 tabular-nums shrink-0">
+            {recordsCount} fiche(s)
+            {typeof machine.operatingHours === 'number'
+              ? ` · ${machine.operatingHours}h`
+              : ''}
+            {lastDate ? ` · ${lastDate}` : ''}
+          </span>
+        </div>
+      </button>
+
+      {/* Quick Field Actions Row (All >= 44px touch targets) */}
+      <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => onOpenDossier(machine.id)}
-          className="cursor-pointer flex-1 min-w-[200px] text-left group focus:outline-none"
+          className="flex-1 min-h-[44px] px-2.5 rounded-full bg-[#0369A1] hover:bg-[#0284C7] active:scale-[0.97] text-white text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1 transition-all cursor-pointer"
         >
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mb-1">
-            <span className="font-mono text-sm font-extrabold text-[#0369A1] tabular-nums">
-              {machine.code}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-semibold text-slate-700">{machine.family}</span>
-            {machine.zone && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{machine.zone}</span>
-              </>
-            )}
-          </div>
-          <h3 className="text-sm sm:text-base font-bold text-slate-900 group-hover:text-[#0369A1] transition-colors">
-            {machine.name}
-          </h3>
+          <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {t ? t('machinesQuickDossier') : 'BOM'} ({(machine.bomNodes || []).length})
+          </span>
         </button>
 
-        <div className="text-right font-mono text-xs text-slate-500 tabular-nums">
-          <div>
-            <strong className="text-slate-900">{recordsCount}</strong> entrée(s)
-          </div>
-          {lastDate && <div className="text-[11px]">Dernière : {lastDate}</div>}
-        </div>
-      </div>
+        <button
+          type="button"
+          onClick={() => onNewRecord(machine.id)}
+          className="flex-1 min-h-[44px] px-2.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] active:scale-[0.97] text-[#0369A1] text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1 transition-all cursor-pointer"
+        >
+          <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t ? t('machinesQuickReport') : '+ Rapport'}</span>
+        </button>
 
-      <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        {onOpenMeter && (
           <button
             type="button"
-            onClick={() => onOpenDossier(machine.id)}
-            className="min-h-[44px] px-4 py-2 rounded-full bg-[#0369A1] hover:bg-[#0284C7] active:scale-[0.97] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+            onClick={() => onOpenMeter(machine)}
+            aria-label={`Compteur heures ${machine.code}`}
+            title="Mettre à jour compteur heures"
+            className="min-h-[44px] min-w-[44px] rounded-full bg-[#F2F4F7] hover:bg-slate-200/80 text-slate-700 inline-flex items-center justify-center active:scale-[0.95] transition-all cursor-pointer shrink-0"
           >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Dossier ({recordsCount})</span>
+            <Gauge className="w-4 h-4 text-[#0369A1]" />
           </button>
+        )}
 
-          <button
-            type="button"
-            onClick={() => onNewRecord(machine.id)}
-            className="min-h-[44px] px-3.5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 active:scale-[0.97] text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 transition-all cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nouvelle entrée</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onEdit(machine)}
+          aria-label={`Modifier la machine ${machine.code}`}
+          className="min-h-[44px] min-w-[44px] rounded-full bg-[#F2F4F7] hover:bg-slate-200/80 text-slate-700 inline-flex items-center justify-center active:scale-[0.95] transition-all cursor-pointer shrink-0"
+        >
+          <Edit3 className="w-4 h-4" />
+        </button>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onEdit(machine)}
-            aria-label={`Modifier la machine ${machine.code}`}
-            className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#F2F4F7] hover:bg-slate-200/70 active:scale-[0.97] text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-all cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>Modifier</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onDelete(machine)}
-            aria-label={`Supprimer la machine ${machine.code}`}
-            className="min-h-[44px] min-w-[44px] rounded-full bg-rose-50 hover:bg-rose-100 active:scale-[0.97] text-[#BE123C] inline-flex items-center justify-center transition-all cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onDelete(machine)}
+          aria-label={`Supprimer la machine ${machine.code}`}
+          className="min-h-[44px] min-w-[44px] rounded-full bg-rose-50 hover:bg-rose-100 text-[#BE123C] inline-flex items-center justify-center active:scale-[0.95] transition-all cursor-pointer shrink-0"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
       </div>
     </motion.div>
   );

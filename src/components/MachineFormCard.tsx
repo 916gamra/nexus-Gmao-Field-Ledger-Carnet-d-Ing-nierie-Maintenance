@@ -13,6 +13,7 @@ interface MachineFormCardProps {
   editingMachine: Machine | null;
   distinctFamilies: ReadonlyArray<string>;
   isExpandedMobile: boolean;
+  embeddedInSheet?: boolean;
   onToggleMobileExpand: () => void;
   code: string;
   name: string;
@@ -31,6 +32,7 @@ export const MachineFormCard: React.FC<MachineFormCardProps> = ({
   editingMachine,
   distinctFamilies,
   isExpandedMobile,
+  embeddedInSheet = false,
   onToggleMobileExpand,
   code,
   name,
@@ -74,55 +76,63 @@ export const MachineFormCard: React.FC<MachineFormCardProps> = ({
   }, [distinctFamilies, family]);
 
   const isEditing = Boolean(editingMachine);
-  const isRegistrationExpanded = isExpandedMobile || isEditing;
+  const isRegistrationExpanded = embeddedInSheet || isExpandedMobile || isEditing;
 
   return (
-    <div className="lg:col-span-5 lg:sticky lg:top-[calc(env(safe-area-inset-top,0px)+122px)] bg-white border border-sky-900/[0.08] rounded-[26px] p-4 sm:p-5 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]">
-      <div
-        className={`flex items-center justify-between gap-2.5 ${
-          isRegistrationExpanded
-            ? 'border-b border-slate-100 pb-3.5 mb-4'
-            : 'lg:border-b lg:border-slate-100 lg:pb-3.5 lg:mb-4'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
-            {isEditing ? <Edit3 className="w-4 h-4" /> : <Plus className="w-5 h-5" />}
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-[15px] sm:text-base font-bold text-slate-900 leading-snug">
-              {isEditing ? 'Modifier l’Équipement' : 'Référencer une Machine'}
-            </h2>
-            <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
-              Code GMAO, désignation et famille
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onToggleMobileExpand}
-          aria-expanded={isRegistrationExpanded}
-          aria-controls="machine-registration-form"
-          className={`lg:hidden min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 shrink-0 active:scale-[0.97] transition-all cursor-pointer ${
+    <div
+      className={
+        embeddedInSheet
+          ? 'w-full'
+          : 'lg:col-span-5 lg:sticky lg:top-[calc(env(safe-area-inset-top,0px)+122px)] bg-white border border-sky-900/[0.08] rounded-[26px] p-4 sm:p-5 shadow-[0_8px_24px_-10px_rgba(3,105,161,0.12),0_1px_2px_rgba(15,23,42,0.04)]'
+      }
+    >
+      {!embeddedInSheet && (
+        <div
+          className={`flex items-center justify-between gap-2.5 ${
             isRegistrationExpanded
-              ? 'bg-[#F2F4F7] text-slate-700 hover:bg-slate-200/70'
-              : 'bg-[#0369A1] text-white shadow-xs hover:bg-[#0284C7]'
+              ? 'border-b border-slate-100 pb-3.5 mb-4'
+              : 'lg:border-b lg:border-slate-100 lg:pb-3.5 lg:mb-4'
           }`}
         >
-          {isRegistrationExpanded ? (
-            <>
-              <ChevronUp className="w-3.5 h-3.5" />
-              <span>Réduire</span>
-            </>
-          ) : (
-            <>
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span>Ajouter</span>
-            </>
-          )}
-        </button>
-      </div>
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
+              {isEditing ? <Edit3 className="w-4 h-4" /> : <Plus className="w-5 h-5" />}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[15px] sm:text-base font-bold text-slate-900 leading-snug">
+                {isEditing ? 'Modifier l’Équipement' : 'Référencer une Machine'}
+              </h2>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                Code GMAO, désignation et famille
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleMobileExpand}
+            aria-expanded={isRegistrationExpanded}
+            aria-controls="machine-registration-form"
+            className={`lg:hidden min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 shrink-0 active:scale-[0.97] transition-all cursor-pointer ${
+              isRegistrationExpanded
+                ? 'bg-[#F2F4F7] text-slate-700 hover:bg-slate-200/70'
+                : 'bg-[#0369A1] text-white shadow-xs hover:bg-[#0284C7]'
+            }`}
+          >
+            {isRegistrationExpanded ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Réduire</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Ajouter</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       <div
         id="machine-registration-form"

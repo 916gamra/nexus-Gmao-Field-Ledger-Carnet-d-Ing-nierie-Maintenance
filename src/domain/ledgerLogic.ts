@@ -5,6 +5,8 @@ import {
   CustomField,
   DashboardStatsSummary,
   EngineeringRecord,
+  HoldReasonCode,
+  InterventionSubOrder,
   IsoPmActivityCode,
   LedgerBackupPayload,
   Machine,
@@ -21,6 +23,8 @@ import {
   RecordType,
   SparePartCatalogueItem,
   SparePartDomainPrefix,
+  SubOrderStatus,
+  WorkshopOperationType,
 } from './types';
 import { DEFAULT_TECHNICIAN, RECORD_TYPE_META } from './recordMeta';
 
@@ -317,6 +321,7 @@ export interface RecordDraftInput {
   recommendations: string;
   safetyNote?: string;
   customFields: ReadonlyArray<CustomField>;
+  subOrders?: ReadonlyArray<InterventionSubOrder>;
   revision?: number;
   isApproved?: boolean;
   approvedAt?: string;
@@ -370,6 +375,49 @@ export function buildEngineeringRecord(
     }))
     .filter((cf) => cf.label || cf.value);
 
+  const cleanedSubOrders: InterventionSubOrder[] =
+    draft.type === 'note' || !draft.subOrders
+      ? []
+      : draft.subOrders
+          .map((so) => ({
+            id: so.id || createUniqueId('so'),
+            code: so.code.trim(),
+            holdReasonCode: so.holdReasonCode,
+            status: so.status,
+            title: so.title.trim(),
+            delayDuration: so.delayDuration?.trim() || undefined,
+            sparePartSku: so.sparePartSku?.trim() || undefined,
+            quantity:
+              typeof so.quantity === 'number' && so.quantity > 0
+                ? Math.round(so.quantity)
+                : undefined,
+            priorityClass: so.priorityClass,
+            workshopOperation: so.workshopOperation,
+            isFabrication:
+              typeof so.isFabrication === 'boolean' ? so.isFabrication : undefined,
+            dimensionsOrSpec: so.dimensionsOrSpec?.trim() || undefined,
+            assetSerialNumber: so.assetSerialNumber?.trim() || undefined,
+            vendorName: so.vendorName?.trim() || undefined,
+            gatePassDate: so.gatePassDate?.trim() || undefined,
+            returnDate: so.returnDate?.trim() || undefined,
+            qcInspectionNotes: so.qcInspectionNotes?.trim() || undefined,
+            qcPassed: typeof so.qcPassed === 'boolean' ? so.qcPassed : undefined,
+            costAmount:
+              typeof so.costAmount === 'number' &&
+              Number.isFinite(so.costAmount) &&
+              so.costAmount >= 0
+                ? so.costAmount
+                : undefined,
+            replacementValue:
+              typeof so.replacementValue === 'number' &&
+              Number.isFinite(so.replacementValue) &&
+              so.replacementValue > 0
+                ? so.replacementValue
+                : undefined,
+            notes: so.notes?.trim() || undefined,
+          }))
+          .filter((so) => so.title || so.code || so.sparePartSku || so.vendorName);
+
   const trimmedRef = draft.refNumber.trim();
   const tech = draft.technician?.trim() || DEFAULT_TECHNICIAN;
 
@@ -390,6 +438,7 @@ export function buildEngineeringRecord(
     recommendations: draft.recommendations.trim(),
     safetyNote: draft.safetyNote?.trim() || undefined,
     customFields: cleanedCustomFields,
+    subOrders: cleanedSubOrders.length > 0 ? cleanedSubOrders : undefined,
     revision: Math.max(1, draft.revision || 1),
     isApproved: Boolean(draft.isApproved),
     approvedAt: draft.isApproved ? draft.approvedAt || nowIso : undefined,
@@ -546,6 +595,16 @@ export function filterAndSortRecords(
       const customFieldsText = (rec.customFields || [])
         .map((cf) => `${cf.label} ${cf.value}`)
         .join(' ');
+      const subOrdersText = (rec.subOrders || [])
+        .map(
+          (so) =>
+            `${so.code} ${so.holdReasonCode} ${so.status} ${so.title} ${so.sparePartSku || ''} ${
+              so.vendorName || ''
+            } ${so.assetSerialNumber || ''} ${so.workshopOperation || ''} ${
+              so.qcInspectionNotes || ''
+            }`
+        )
+        .join(' ');
 
       const haystack = [
         rec.refNumber || '',
@@ -568,6 +627,7 @@ export function filterAndSortRecords(
         rec.safetyNote || '',
         rcaText,
         customFieldsText,
+        subOrdersText,
       ]
         .join(' ')
         .toLowerCase();
@@ -696,7 +756,11 @@ export function computeDashboardStats(
 
       if (latestStatus === 'Sous surveillance') {
         surveillanceCount++;
-      } else if (latestStatus === 'En attente pièce') {
+      } else if (
+        latestStatus === 'En attente pièce' ||
+        latestStatus === 'Attente atelier interne' ||
+        latestStatus === 'Réparation externe'
+      ) {
         waitingPartsCount++;
       } else {
         operationalMachinesCount++;
@@ -1069,6 +1133,95 @@ export function parseAndValidateBackupJson(rawJsonString: string):
             }))
         : [];
 
+      const validHoldReasons: readonly HoldReasonCode[] = [
+        'HOLD-PDR',
+        'HOLD-INT-WS',
+        'HOLD-EXT-SUB',
+      ];
+      const validSubStatuses: readonly SubOrderStatus[] = [
+        'OPEN',
+        'IN_PROGRESS',
+        'QC_PENDING',
+        'CLOSED_OK',
+        'REJECTED',
+      ];
+      const validWorkshopOps: readonly WorkshopOperationType[] = [
+        'TOURNAGE',
+        'FRAISAGE',
+        'SOUDURE',
+        'MECANIQUE_GENERALE',
+        'FABRICATION',
+        'REPARATION',
+      ];
+
+      const subOrders: InterventionSubOrder[] = Array.isArray(rawR.subOrders)
+        ? (rawR.subOrders as unknown[])
+            .filter((so): so is Record<string, unknown> => Boolean(so && typeof so === 'object'))
+            .map((so, sIdx) => {
+              const reason: HoldReasonCode = validHoldReasons.includes(
+                so.holdReasonCode as HoldReasonCode
+              )
+                ? (so.holdReasonCode as HoldReasonCode)
+                : 'HOLD-PDR';
+              const soStatus: SubOrderStatus = validSubStatuses.includes(
+                so.status as SubOrderStatus
+              )
+                ? (so.status as SubOrderStatus)
+                : 'OPEN';
+              const rawQty = Number(so.quantity);
+              const rawCost = Number(so.costAmount);
+              const rawRepl = Number(so.replacementValue);
+              return {
+                id: String(so.id || `so_${idx}_${sIdx}`),
+                code: String(so.code || `SO-${sIdx + 1}`).trim(),
+                holdReasonCode: reason,
+                status: soStatus,
+                title: String(so.title || '').trim(),
+                delayDuration: so.delayDuration
+                  ? String(so.delayDuration).trim() || undefined
+                  : undefined,
+                sparePartSku: so.sparePartSku
+                  ? String(so.sparePartSku).trim() || undefined
+                  : undefined,
+                quantity: Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : undefined,
+                priorityClass: VALID_CRIT.includes(so.priorityClass as CriticalityClass)
+                  ? (so.priorityClass as CriticalityClass)
+                  : undefined,
+                workshopOperation: validWorkshopOps.includes(
+                  so.workshopOperation as WorkshopOperationType
+                )
+                  ? (so.workshopOperation as WorkshopOperationType)
+                  : undefined,
+                isFabrication:
+                  typeof so.isFabrication === 'boolean' ? so.isFabrication : undefined,
+                dimensionsOrSpec: so.dimensionsOrSpec
+                  ? String(so.dimensionsOrSpec).trim() || undefined
+                  : undefined,
+                assetSerialNumber: so.assetSerialNumber
+                  ? String(so.assetSerialNumber).trim() || undefined
+                  : undefined,
+                vendorName: so.vendorName ? String(so.vendorName).trim() || undefined : undefined,
+                gatePassDate:
+                  so.gatePassDate && isValidIsoDate(String(so.gatePassDate))
+                    ? String(so.gatePassDate)
+                    : undefined,
+                returnDate:
+                  so.returnDate && isValidIsoDate(String(so.returnDate))
+                    ? String(so.returnDate)
+                    : undefined,
+                qcInspectionNotes: so.qcInspectionNotes
+                  ? String(so.qcInspectionNotes).trim() || undefined
+                  : undefined,
+                qcPassed: typeof so.qcPassed === 'boolean' ? so.qcPassed : undefined,
+                costAmount: Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : undefined,
+                replacementValue:
+                  Number.isFinite(rawRepl) && rawRepl > 0 ? rawRepl : undefined,
+                notes: so.notes ? String(so.notes).trim() || undefined : undefined,
+              };
+            })
+            .filter((so) => so.title || so.code)
+        : [];
+
       const existingRefs = Array.from(recordMap.values());
       const id = String(rawR.id).trim();
       const rawRef = rawR.refNumber ? String(rawR.refNumber).trim() : '';
@@ -1094,6 +1247,7 @@ export function parseAndValidateBackupJson(rawJsonString: string):
         recommendations: String(rawR.recommendations ?? rawR.reco ?? '').trim(),
         safetyNote: rawR.safetyNote ? String(rawR.safetyNote).trim() || undefined : undefined,
         customFields,
+        subOrders: subOrders.length > 0 ? subOrders : undefined,
         revision: Math.max(1, Number(rawR.revision) || 1),
         isApproved,
         approvedAt: isApproved ? String(rawR.approvedAt || nowIso) : undefined,

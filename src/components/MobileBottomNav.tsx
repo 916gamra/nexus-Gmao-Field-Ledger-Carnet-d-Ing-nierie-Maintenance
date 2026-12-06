@@ -1,14 +1,28 @@
 import React from 'react';
-import { Archive, Database, FilePlus2, LayoutDashboard, Settings } from 'lucide-react';
-import { ActiveTab } from './AppHeader';
+import {
+  Archive,
+  CalendarClock,
+  Compass,
+  LayoutGrid,
+  Settings,
+} from 'lucide-react';
+import {
+  ActiveTab,
+  BottomNavSlot,
+  getActiveBottomNavSlot,
+} from '../domain/navigationLogic';
+import { TranslationDictionary } from '../i18n/translations';
 
 interface MobileBottomNavProps {
   activeTab: ActiveTab;
+  isCatalogSheetOpen: boolean;
+  overduePmCount?: number;
+  t: (key: keyof TranslationDictionary) => string;
   onSelectDashboard: () => void;
+  onSelectPreventive: () => void;
   onSelectJournal: () => void;
-  onSelectEditor: () => void;
   onSelectMachines: () => void;
-  onSelectBackup: () => void;
+  onOpenCatalogSheet: () => void;
 }
 
 const ACTIVE_PILL_CLASSES =
@@ -18,46 +32,92 @@ const INACTIVE_PILL_CLASSES =
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
+  isCatalogSheetOpen,
+  overduePmCount = 0,
+  t,
   onSelectDashboard,
+  onSelectPreventive,
   onSelectJournal,
-  onSelectEditor,
   onSelectMachines,
-  onSelectBackup,
+  onOpenCatalogSheet,
 }) => {
+  const activeSlot = getActiveBottomNavSlot(activeTab);
+  const isSystemTopPage = activeTab === 'stats' || activeTab === 'backup';
+
   const items: Array<{
-    id: ActiveTab;
+    slot: BottomNavSlot;
     label: string;
     Icon: React.ComponentType<{ className?: string }>;
     onClick: () => void;
+    badgeCount?: number;
   }> = [
-    { id: 'dashboard', label: 'Accueil', Icon: LayoutDashboard, onClick: onSelectDashboard },
-    { id: 'journal', label: 'Archives', Icon: Archive, onClick: onSelectJournal },
-    { id: 'editor', label: 'Rédiger', Icon: FilePlus2, onClick: onSelectEditor },
-    { id: 'machines', label: 'Machines', Icon: Settings, onClick: onSelectMachines },
-    { id: 'backup', label: 'Données', Icon: Database, onClick: onSelectBackup },
+    {
+      slot: 'dashboard',
+      label: t('navTerrain'),
+      Icon: Compass,
+      onClick: onSelectDashboard,
+    },
+    {
+      slot: 'preventive',
+      label: t('navPreventive'),
+      Icon: CalendarClock,
+      onClick: onSelectPreventive,
+      badgeCount: overduePmCount,
+    },
+    {
+      slot: 'journal',
+      label: t('navArchives'),
+      Icon: Archive,
+      onClick: onSelectJournal,
+    },
+    {
+      slot: 'machines',
+      label: t('navMachines'),
+      Icon: Settings,
+      onClick: onSelectMachines,
+    },
+    {
+      slot: 'catalogs',
+      label: t('navCatalogs'),
+      Icon: LayoutGrid,
+      onClick: onOpenCatalogSheet,
+    },
   ];
 
   return (
     <nav
-      aria-label="Navigation mobile"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-30 px-2.5 sm:px-6 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pt-1 pointer-events-none no-print"
+      aria-label="Navigation principale"
+      className="fixed bottom-0 left-0 right-0 z-30 px-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] pt-0.5 pointer-events-none no-print"
     >
-      <div className="oneui-bottom-nav-capsule pointer-events-auto w-full h-[62px] p-1.5 grid grid-cols-5 gap-1 items-center rounded-full bg-white/72 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_18px_42px_-8px_rgba(15,23,42,0.22),0_6px_16px_-4px_rgba(15,23,42,0.10),inset_0_1px_1px_rgba(255,255,255,0.98)] will-change-transform">
-        {items.map(({ id, label, Icon, onClick }) => {
-          const isActive = activeTab === id;
+      <div className="oneui-bottom-nav-capsule pointer-events-auto w-full max-w-[430px] mx-auto h-[56px] p-1 grid grid-cols-5 gap-1 items-center rounded-full bg-white/78 backdrop-blur-2xl backdrop-saturate-180 border border-white/95 ring-1 ring-slate-900/[0.08] shadow-[0_16px_38px_-8px_rgba(15,23,42,0.22),0_4px_14px_-4px_rgba(15,23,42,0.10),inset_0_1px_1px_rgba(255,255,255,0.98)] will-change-transform">
+        {items.map(({ slot, label, Icon, onClick, badgeCount }) => {
+          const isActive =
+            slot === 'catalogs'
+              ? isCatalogSheetOpen || activeSlot === 'catalogs'
+              : !isCatalogSheetOpen && !isSystemTopPage && activeSlot === slot;
+
           return (
             <button
-              key={id}
+              key={slot}
               type="button"
               onClick={onClick}
               aria-current={isActive ? 'page' : undefined}
-              className={`h-full rounded-full flex flex-col items-center justify-center gap-0.5 transition-all active:scale-[0.96] cursor-pointer ${
+              aria-expanded={slot === 'catalogs' ? isCatalogSheetOpen : undefined}
+              aria-haspopup={slot === 'catalogs' ? 'dialog' : undefined}
+              className={`relative h-full min-h-[44px] rounded-full flex flex-col items-center justify-center gap-0.5 transition-all active:scale-[0.95] cursor-pointer ${
                 isActive ? ACTIVE_PILL_CLASSES : INACTIVE_PILL_CLASSES
               }`}
             >
-              <Icon className="w-[18px] h-[18px]" />
+              <div className="relative">
+                <Icon className="w-[18px] h-[18px]" />
+                {typeof badgeCount === 'number' && badgeCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#BE123C] text-white font-mono text-[9px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-xs">
+                    {badgeCount > 9 ? '9+' : badgeCount}
+                  </span>
+                )}
+              </div>
               <span
-                className={`text-[10.5px] leading-none tracking-tight ${
+                className={`text-[10px] leading-none tracking-tight truncate max-w-full px-0.5 ${
                   isActive ? 'font-extrabold' : 'font-semibold'
                 }`}
               >
